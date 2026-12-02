@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import clsx from 'clsx';
 import {
-  Check, X, Archive, RotateCcw, Baby, Search, RefreshCw, Inbox, ExternalLink, Database, Copy, ShieldCheck,
+  Check, X, Archive, RotateCcw, Baby, Search, RefreshCw, Inbox, ExternalLink, Database, Copy, ShieldCheck, MessageSquare, Save,
 } from 'lucide-react';
 import { useLang } from '@/lib/providers';
 import { timeAgo } from '@/lib/timeAgo';
@@ -38,7 +38,6 @@ const STATUS_TABS: { key: Status | 'all'; en: string; ar: string }[] = [
 const KIND_TABS: { key: Kind | 'all'; en: string; ar: string }[] = [
   { key: 'all', en: 'All types', ar: 'كل الأنواع' },
   { key: 'interview', en: 'Interviews', ar: 'المقابلات' },
-  { key: 'job', en: 'Jobs', ar: 'الوظائف' },
   { key: 'ticket', en: 'Tickets', ar: 'التذاكر' },
   { key: 'cityhall', en: 'City Hall', ar: 'البلدية' },
 ];
@@ -50,7 +49,34 @@ const STATUS_STYLE: Record<Status, string> = {
   closed: 'bg-white/5 text-white/60 ring-white/15',
 };
 
-export default function AdminDashboard({ labels, configured }: { labels: Labels; configured: boolean }) {
+/**
+ * mode "staff": interviews, tickets, city hall.
+ * mode "jobs":  job applications for the given departments only (each department chief sees their own).
+ */
+export default function AdminDashboard({
+  labels,
+  configured,
+  mode = 'staff',
+  departments = [],
+}: {
+  labels: Labels;
+  configured: boolean;
+  mode?: 'staff' | 'jobs';
+  departments?: { key: string; en: string; ar: string }[];
+}) {
+  const jobs = mode === 'jobs';
+  const [department, setDepartment] = useState('all');
+  const [templates, setTemplates] = useState<Templates | null>(null);
+  const [editingTemplates, setEditingTemplates] = useState(false);
+
+  // Department view: load each department's accept/refuse messages
+  useEffect(() => {
+    if (!jobs || !configured) return;
+    fetch('/api/admin/jobs/messages')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((j) => j && setTemplates(j))
+      .catch(() => {});
+  }, [jobs, configured]);
   const { lang } = useLang();
   const isAr = lang === 'ar';
   const tr = (b?: Bi, fallback = '') => (b ? (isAr ? b.ar : b.en) : fallback);
@@ -69,7 +95,10 @@ export default function AdminDashboard({ labels, configured }: { labels: Labels;
     setLoading(true);
     const params = new URLSearchParams();
     if (status !== 'all') params.set('status', status);
-    if (kind !== 'all') params.set('kind', kind);
+    if (jobs) {
+      params.set('view', 'jobs');
+      if (department !== 'all') params.set('department', department);
+    } else if (kind !== 'all') params.set('kind', kind);
     if (q.trim()) params.set('q', q.trim());
     const r = await fetch(`/api/admin/submissions?${params}`).catch(() => null);
     const j = r ? await r.json().catch(() => ({})) : { error: 'network' };
@@ -80,7 +109,7 @@ export default function AdminDashboard({ labels, configured }: { labels: Labels;
       setPending(j.pending ?? 0);
     }
     setLoading(false);
-  }, [configured, status, kind, q]);
+  }, [configured, status, kind, q, jobs, department]);
 
   useEffect(() => {
     const t = setTimeout(load, q ? 300 : 0);
@@ -97,17 +126,33 @@ export default function AdminDashboard({ labels, configured }: { labels: Labels;
       <div className="mb-8 flex flex-wrap items-end justify-between gap-4">
         <div>
           <span className="pill mb-3">
-            <ShieldCheck className="h-3.5 w-3.5" /> {isAr ? 'الإدارة' : 'Staff'}
+            <ShieldCheck className="h-3.5 w-3.5" /> {jobs ? (isAr ? 'الأقسام' : 'Departments') : isAr ? 'الإدارة' : 'Staff'}
           </span>
-          <h1 className="text-3xl font-extrabold sm:text-4xl">{isAr ? 'لوحة الإدارة' : 'Staff Dashboard'}</h1>
+          <h1 className="text-3xl font-extrabold sm:text-4xl">
+            {jobs ? (isAr ? 'طلبات الوظائف' : 'Department applications') : isAr ? 'لوحة الإدارة' : 'Staff Dashboard'}
+          </h1>
+          {jobs && departments.length === 1 && (
+            <p className="mt-1 font-semibold text-brand">{isAr ? departments[0].ar : departments[0].en}</p>
+          )}
           <p className="mt-1 text-white/55">
             {isAr ? `${pending} طلب بانتظار المراجعة` : `${pending} waiting for review`}
           </p>
         </div>
-        <button onClick={load} className="btn btn-ghost" disabled={loading}>
-          <RefreshCw className={clsx('h-4 w-4', loading && 'animate-spin')} /> {isAr ? 'تحديث' : 'Refresh'}
-        </button>
+        <div className="flex flex-wrap gap-2">
+          {jobs && templates && (
+            <button onClick={() => setEditingTemplates((v) => !v)} className={clsx('btn', editingTemplates ? 'btn-primary' : 'btn-ghost')}>
+              <MessageSquare className="h-4 w-4" /> {isAr ? 'رسائل القبول والرفض' : 'Accept / refuse messages'}
+            </button>
+          )}
+          <button onClick={load} className="btn btn-ghost" disabled={loading}>
+            <RefreshCw className={clsx('h-4 w-4', loading && 'animate-spin')} /> {isAr ? 'تحديث' : 'Refresh'}
+          </button>
+        </div>
       </div>
+
+      {jobs && templates && editingTemplates && (
+        <TemplateEditor templates={templates} departments={departments} isAr={isAr} onSaved={setTemplates} />
+      )}
 
       {/* Filters */}
       <div className="mb-5 flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
@@ -133,16 +178,32 @@ export default function AdminDashboard({ labels, configured }: { labels: Labels;
           </div>
         </div>
         <div className="flex flex-wrap gap-2">
-          <select
-            value={kind}
-            onChange={(e) => setKind(e.target.value as Kind | 'all')}
-            className="field mt-0 w-auto py-2 text-sm"
-            aria-label={isAr ? 'النوع' : 'Type'}
-          >
-            {KIND_TABS.map((k) => (
-              <option key={k.key} value={k.key}>{isAr ? k.ar : k.en}</option>
-            ))}
-          </select>
+          {jobs ? (
+            departments.length > 1 && (
+              <select
+                value={department}
+                onChange={(e) => setDepartment(e.target.value)}
+                className="field mt-0 w-auto py-2 text-sm"
+                aria-label={isAr ? 'القسم' : 'Department'}
+              >
+                <option value="all">{isAr ? 'كل الأقسام' : 'All departments'}</option>
+                {departments.map((d) => (
+                  <option key={d.key} value={d.key}>{isAr ? d.ar : d.en}</option>
+                ))}
+              </select>
+            )
+          ) : (
+            <select
+              value={kind}
+              onChange={(e) => setKind(e.target.value as Kind | 'all')}
+              className="field mt-0 w-auto py-2 text-sm"
+              aria-label={isAr ? 'النوع' : 'Type'}
+            >
+              {KIND_TABS.map((k) => (
+                <option key={k.key} value={k.key}>{isAr ? k.ar : k.en}</option>
+              ))}
+            </select>
+          )}
           <div className="relative">
             <Search className="pointer-events-none absolute start-3 top-1/2 h-4 w-4 -translate-y-1/2 text-white/40" />
             <input
@@ -212,6 +273,7 @@ export default function AdminDashboard({ labels, configured }: { labels: Labels;
               item={selected}
               labels={labels}
               isAr={isAr}
+              templates={jobs ? templates : null}
               onUpdated={(u) => {
                 setItems((xs) => xs.map((x) => (x.id === u.id ? u : x)));
                 setPending((p) => p + (u.status === 'pending' ? 1 : 0) - (selected.status === 'pending' ? 1 : 0));
@@ -242,9 +304,25 @@ function StatusBadge({ status, isAr }: { status: Status; isAr: boolean }) {
   );
 }
 
+type Templates = Record<string, { accept: string; reject: string }>;
+
 function Detail({
-  item, labels, isAr, onUpdated,
-}: { item: Item; labels: Labels; isAr: boolean; onUpdated: (i: Item) => void }) {
+  item, labels, isAr, onUpdated, templates,
+}: { item: Item; labels: Labels; isAr: boolean; onUpdated: (i: Item) => void; templates?: Templates | null }) {
+  // Department applications: Accept/Reject open a message box with the department's message
+  const jobFlow = item.kind === 'job' && !!templates;
+  const [composing, setComposing] = useState<'accepted' | 'rejected' | null>(null);
+  const [message, setMessage] = useState('');
+  const fill = (t: string) =>
+    t.replaceAll('{name}', item.discord_name)
+      .replaceAll('{department_ar}', labels.categories[item.category]?.ar ?? item.category)
+      .replaceAll('{department}', labels.categories[item.category]?.en ?? item.category);
+  function compose(status: 'accepted' | 'rejected') {
+    const t = templates?.[item.category];
+    setMessage(fill(status === 'accepted' ? t?.accept ?? '' : t?.reject ?? ''));
+    setComposing(status);
+    setMsg(null);
+  }
   // Always starts empty so an old note is never re-sent with a new decision
   const [note, setNote] = useState('');
   const [notify, setNotify] = useState(true);
@@ -263,13 +341,14 @@ function Detail({
     const r = await fetch(`/api/admin/submissions/${item.id}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ status, note, notify }),
+      body: JSON.stringify({ status, note, notify, ...(jobFlow && composing ? { message } : {}) }),
     }).catch(() => null);
     const j = r ? await r.json().catch(() => ({})) : {};
     setBusy(null);
     if (!r?.ok) return setMsg({ ok: false, text: j.error || 'Error' });
     onUpdated(j.item);
     setNote('');
+    setComposing(null);
     const parts = [isAr ? 'تم الحفظ' : 'Saved'];
     if (j.roles === true) parts.push(isAr ? 'تم تحديث الرتب' : 'roles updated');
     if (j.missingEnv?.length) parts.push((isAr ? '⚠️ إعداد ناقص: ' : '⚠️ missing setting: ') + j.missingEnv.join(', '));
@@ -328,24 +407,66 @@ function Detail({
           <span className="text-white/70">{item.reviewed_by}</span>
           {item.note && (
             <p className="mt-1.5 text-white/60">
-              {isAr ? 'الملاحظة السابقة: ' : 'Previous note: '}“{item.note}”
+              {item.kind === 'job' ? (isAr ? 'الرسالة المرسلة: ' : 'Message sent: ') : isAr ? 'الملاحظة السابقة: ' : 'Previous note: '}“{item.note}”
             </p>
           )}
         </div>
       )}
 
       <div className="mt-5 border-t border-white/[0.06] pt-5">
-        <label className="text-sm text-white/70" htmlFor="note">
-          {isAr ? 'ملاحظة / سبب (تُرسل للاعب)' : 'Note / reason (sent to the player)'}
-        </label>
-        <textarea id="note" rows={2} value={note} onChange={(e) => setNote(e.target.value)} className="field resize-none text-sm" maxLength={500} />
+        {jobFlow ? (
+          composing && (
+            <div className={clsx('mb-4 rounded-xl border p-3', composing === 'accepted' ? 'border-brand/40 bg-brand/[0.05]' : 'border-red-400/40 bg-red-400/[0.05]')}>
+              <label className="text-sm font-semibold" htmlFor="dm">
+                {composing === 'accepted'
+                  ? isAr ? 'رسالة القبول (تُرسل للاعب في الخاص)' : 'Acceptance message (sent to the player by DM)'
+                  : isAr ? 'رسالة الرفض (تُرسل للاعب في الخاص)' : 'Refusal message (sent to the player by DM)'}
+              </label>
+              <textarea id="dm" rows={6} value={message} onChange={(e) => setMessage(e.target.value)} className="field text-sm" maxLength={1500} />
+              <div className="mt-1 flex justify-between text-[11px] text-white/40">
+                <span>{isAr ? 'لن تتغير أي رتب.' : 'No roles are added or removed.'}</span>
+                <span dir="ltr">{message.length}/1500</span>
+              </div>
+            </div>
+          )
+        ) : (
+          <>
+            <label className="text-sm text-white/70" htmlFor="note">
+              {isAr ? 'ملاحظة / سبب (تُرسل للاعب)' : 'Note / reason (sent to the player)'}
+            </label>
+            <textarea id="note" rows={2} value={note} onChange={(e) => setNote(e.target.value)} className="field resize-none text-sm" maxLength={500} />
+          </>
+        )}
         <label className="mt-3 flex cursor-pointer items-center gap-2 text-sm text-white/70">
           <input type="checkbox" checked={notify} onChange={(e) => setNotify(e.target.checked)} className="h-4 w-4 accent-brand" />
           {isAr ? 'إرسال رسالة خاصة للاعب في الديسكورد' : 'Send the player a Discord DM'}
         </label>
 
         <div className="mt-4 flex flex-wrap gap-2">
-          {isDecision ? (
+          {jobFlow && composing ? (
+            <>
+              <button
+                onClick={() => act(composing)}
+                disabled={!!busy || !message.trim()}
+                className={composing === 'accepted' ? 'btn btn-primary' : 'btn border border-red-400/40 bg-red-400/10 text-red-300 hover:bg-red-400/20'}
+              >
+                {composing === 'accepted' ? <Check className="h-4 w-4" /> : <X className="h-4 w-4" />}
+                {busy ? '…' : composing === 'accepted'
+                  ? notify ? (isAr ? 'إرسال وقبول' : 'Send & accept') : isAr ? 'قبول' : 'Accept'
+                  : notify ? (isAr ? 'إرسال ورفض' : 'Send & refuse') : isAr ? 'رفض' : 'Refuse'}
+              </button>
+              <button onClick={() => setComposing(null)} disabled={!!busy} className="btn btn-ghost">{isAr ? 'إلغاء' : 'Cancel'}</button>
+            </>
+          ) : jobFlow ? (
+            <>
+              <button onClick={() => compose('accepted')} disabled={!!busy} className="btn btn-primary">
+                <Check className="h-4 w-4" /> {isAr ? 'قبول' : 'Accept'}
+              </button>
+              <button onClick={() => compose('rejected')} disabled={!!busy} className="btn border border-red-400/40 bg-red-400/10 text-red-300 hover:bg-red-400/20">
+                <X className="h-4 w-4" /> {isAr ? 'رفض' : 'Refuse'}
+              </button>
+            </>
+          ) : isDecision ? (
             <>
               <button onClick={() => act('accepted')} disabled={!!busy} className="btn btn-primary">
                 <Check className="h-4 w-4" /> {busy === 'accepted' ? '…' : isAr ? 'قبول' : 'Accept'}
@@ -372,7 +493,7 @@ function Detail({
               <Archive className="h-4 w-4" /> {busy === 'closed' ? '…' : isAr ? 'إغلاق' : 'Close'}
             </button>
           )}
-          {item.status !== 'pending' && (
+          {item.status !== 'pending' && !composing && (
             <button onClick={() => act('pending')} disabled={!!busy} className="btn btn-ghost">
               <RotateCcw className="h-4 w-4" /> {isAr ? 'إعادة فتح' : 'Reopen'}
             </button>
@@ -414,6 +535,79 @@ function SetupNotice({ reason, isAr }: { reason: string; isAr: boolean }) {
         </li>
         <li>{isAr ? 'حدّث هذه الصفحة' : 'Refresh this page'}</li>
       </ol>
+    </div>
+  );
+}
+
+/** Each department's saved accept / refuse messages (edited by its chief or an admin). */
+function TemplateEditor({
+  templates, departments, isAr, onSaved,
+}: {
+  templates: Templates;
+  departments: { key: string; en: string; ar: string }[];
+  isAr: boolean;
+  onSaved: (t: Templates) => void;
+}) {
+  const [dept, setDept] = useState(departments[0]?.key ?? '');
+  const [accept, setAccept] = useState(templates[dept]?.accept ?? '');
+  const [reject, setReject] = useState(templates[dept]?.reject ?? '');
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+
+  useEffect(() => {
+    setAccept(templates[dept]?.accept ?? '');
+    setReject(templates[dept]?.reject ?? '');
+    setMsg(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [dept]);
+
+  async function save() {
+    setBusy(true);
+    const r = await fetch('/api/admin/jobs/messages', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ department: dept, accept, reject }),
+    }).catch(() => null);
+    const j = r ? await r.json().catch(() => ({})) : {};
+    setBusy(false);
+    if (!r?.ok) return setMsg({ ok: false, text: j.error || 'Error' });
+    onSaved(j);
+    setMsg({ ok: true, text: isAr ? 'تم حفظ الرسائل.' : 'Messages saved.' });
+  }
+
+  const box = (label: string, value: string, set: (v: string) => void, tone: string) => (
+    <label className="block">
+      <span className={clsx('text-xs font-semibold uppercase tracking-wide', tone)}>{label}</span>
+      <textarea rows={6} value={value} onChange={(e) => set(e.target.value)} maxLength={1500} className="field text-sm" />
+    </label>
+  );
+
+  return (
+    <div className="card mb-6 space-y-4 border-brand/30 p-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h2 className="font-bold">{isAr ? 'رسائل القبول والرفض' : 'Accept / refuse messages'}</h2>
+        {departments.length > 1 && (
+          <select value={dept} onChange={(e) => setDept(e.target.value)} className="field mt-0 w-auto py-1.5 text-sm">
+            {departments.map((d) => <option key={d.key} value={d.key}>{isAr ? d.ar : d.en}</option>)}
+          </select>
+        )}
+      </div>
+      <p className="text-xs text-white/50">
+        {isAr
+          ? 'تُرسل هذه الرسالة للاعب في الخاص عند القبول أو الرفض (ويمكن تعديلها قبل الإرسال). يمكنك استخدام: '
+          : 'Sent to the player by DM when you accept or refuse (you can still edit it before sending). You can use: '}
+        <code className="text-brand">{'{name}'}</code> <code className="text-brand">{'{department}'}</code> <code className="text-brand">{'{department_ar}'}</code>
+      </p>
+      <div className="grid gap-4 lg:grid-cols-2">
+        {box(isAr ? 'عند القبول' : 'When accepted', accept, setAccept, 'text-brand')}
+        {box(isAr ? 'عند الرفض' : 'When refused', reject, setReject, 'text-red-300')}
+      </div>
+      <div className="flex flex-wrap items-center gap-3">
+        <button onClick={save} disabled={busy || !accept.trim() || !reject.trim()} className="btn btn-primary">
+          <Save className="h-4 w-4" /> {busy ? '…' : isAr ? 'حفظ' : 'Save'}
+        </button>
+        {msg && <span className={clsx('text-sm', msg.ok ? 'text-brand' : 'text-red-300')}>{msg.text}</span>}
+      </div>
     </div>
   );
 }

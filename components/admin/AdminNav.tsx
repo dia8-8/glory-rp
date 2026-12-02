@@ -2,22 +2,23 @@
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import clsx from 'clsx';
-import { Inbox, Images, Newspaper, ListChecks, ShoppingBag } from 'lucide-react';
+import { Inbox, Images, Newspaper, ListChecks, ShoppingBag, Briefcase } from 'lucide-react';
 import { useLang } from '@/lib/providers';
 
-type Access = { staff: boolean; admin: boolean; vipAdmin: boolean };
-const TABS: { href: string; en: string; ar: string; Icon: typeof Inbox; need: keyof Access }[] = [
-  { href: '/admin', en: 'Submissions', ar: 'الطلبات', Icon: Inbox, need: 'staff' },
-  { href: '/admin/store', en: 'VIP store', ar: 'متجر VIP', Icon: ShoppingBag, need: 'vipAdmin' },
-  { href: '/admin/gallery', en: 'Gallery', ar: 'المعرض', Icon: Images, need: 'admin' },
-  { href: '/admin/news', en: 'Updates', ar: 'الأخبار', Icon: Newspaper, need: 'admin' },
-  { href: '/admin/quiz', en: 'Rules quiz', ar: 'اختبار القوانين', Icon: ListChecks, need: 'admin' },
+type Access = { staff: boolean; admin: boolean; vipAdmin: boolean; chiefOf: string[] };
+const TABS: { href: string; en: string; ar: string; Icon: typeof Inbox; show: (a: Access) => boolean }[] = [
+  { href: '/admin', en: 'Submissions', ar: 'الطلبات', Icon: Inbox, show: (a) => a.staff },
+  { href: '/admin/jobs', en: 'Department applications', ar: 'طلبات الوظائف', Icon: Briefcase, show: (a) => a.admin || a.chiefOf.length > 0 },
+  { href: '/admin/store', en: 'VIP store', ar: 'متجر VIP', Icon: ShoppingBag, show: (a) => a.vipAdmin },
+  { href: '/admin/gallery', en: 'Gallery', ar: 'المعرض', Icon: Images, show: (a) => a.admin },
+  { href: '/admin/news', en: 'Updates', ar: 'الأخبار', Icon: Newspaper, show: (a) => a.admin },
+  { href: '/admin/quiz', en: 'Rules quiz', ar: 'اختبار القوانين', Icon: ListChecks, show: (a) => a.admin },
 ];
 
 export default function AdminNav({ access }: { access: Access }) {
   const pathname = usePathname();
   const { lang } = useLang();
-  const tabs = TABS.filter((t) => access[t.need]);
+  const tabs = TABS.filter((t) => t.show(access));
   if (tabs.length < 2) return null;
 
   return (

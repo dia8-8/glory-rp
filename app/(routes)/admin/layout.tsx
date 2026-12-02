@@ -15,7 +15,7 @@ export default async function AdminLayout({ children }: { children: React.ReactN
   const session = await getServerSession(authOptions);
   const access = await getAccess(session?.user?.id);
 
-  if (!session || !(access.staff || access.vipAdmin)) {
+  if (!session || !(access.staff || access.vipAdmin || access.chiefOf.length)) {
     return (
       <main className="page-shell flex items-center">
         <div className="card mx-auto my-32 max-w-md p-10 text-center">
