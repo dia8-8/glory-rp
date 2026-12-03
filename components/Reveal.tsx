@@ -17,10 +17,12 @@ export default function Reveal({
 }) {
   const ref = useRef<HTMLDivElement>(null);
 
+  // Fade in once, as soon as a little of it is on screen, then stay visible
+  // (re-hiding on scroll made sections look empty, especially after link navigation)
   const inView = useInView(ref, {
-    margin: '-10% 0px -10% 0px',
-    amount: 0.2,
-    once: false,
+    margin: '0px 0px -5% 0px',
+    amount: 0.1,
+    once: true,
   });
 
   return (
