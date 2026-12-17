@@ -1,15 +1,20 @@
-// VIP store data — server only. Website info (pictures, names, bundles, sales) from Supabase,
-// prices and availability live from Tebex.
+// VIP store data — server only. Products, bundles and sales come from Supabase.
+// Prices: "orders" mode uses the price set in the admin page (or the linked Tebex package's price if
+// none is set); "tebex" mode always uses Tebex.
 import { db } from './db';
 import { getPackages, tebexConfigured, type TebexPackage } from './tebex';
+import { getStoreSettings, type StoreMode } from './storeSettings';
 
 type Bi = { en: string; ar: string };
 export const STORE_CATEGORIES = ['business', 'vehicle', 'property', 'personal'] as const;
 export type StoreCategory = (typeof STORE_CATEGORIES)[number];
+export const PERIODS = ['once', 'month', 'season'] as const;
+export type Period = (typeof PERIODS)[number];
 
 export type ProductRow = {
   id: string; tebex_package_id: string; name_en: string; name_ar: string; desc_en: string; desc_ar: string;
   image: string | null; image_path: string | null; category: StoreCategory; badge_en: string; badge_ar: string;
+  price?: number | null; period?: Period;
   visible: boolean; position: number; created_at: string;
 };
 export type BundleRow = {
@@ -21,10 +26,11 @@ export type SaleRow = {
   id: string; name_en: string; name_ar: string; discount_percent: number; product_ids: string[];
   starts_at: string; ends_at: string | null; show_on_home: boolean; coupon_id: string | null; coupon_code: string | null; created_at: string;
 };
+export type StoreRows = { products: ProductRow[]; bundles: BundleRow[]; sales: SaleRow[] };
 
 /** What the public store page receives (no coupon codes). */
 export type PublicProduct = {
-  id: string; name: Bi; desc: Bi; image: string | null; category: StoreCategory; badge: Bi;
+  id: string; name: Bi; desc: Bi; image: string | null; category: StoreCategory; badge: Bi; period: Period;
   price: number; salePrice: number | null; salePercent: number; saleEnds: string | null;
 };
 export type PublicBundle = {
@@ -32,11 +38,10 @@ export type PublicBundle = {
   price: number; finalPrice: number; discountPercent: number;
 };
 export type PublicSale = { id: string; name: Bi; percent: number; endsAt: string | null; productIds: string[] };
-export type Storefront =
-  | { mode: 'legacy' } // not set up yet → old static shop
-  | { mode: 'tebex'; currency: string; products: PublicProduct[]; bundles: PublicBundle[]; sales: PublicSale[] };
+export type LiveStorefront = { mode: StoreMode; currency: string; products: PublicProduct[]; bundles: PublicBundle[]; sales: PublicSale[] };
+export type Storefront = { mode: 'legacy' } /* nothing to sell yet → old static shop */ | LiveStorefront;
 
-const round = (n: number) => Math.round(n * 100) / 100;
+export const round = (n: number) => Math.round(n * 100) / 100;
 
 export async function loadStoreRows() {
   const client = db();
@@ -66,40 +71,36 @@ export function saleByProduct(sales: SaleRow[]) {
   return map;
 }
 
-export async function getStorefront(): Promise<Storefront> {
-  if (!tebexConfigured()) return { mode: 'legacy' };
-  const rows = await loadStoreRows();
-  if (!rows || 'error' in rows || rows.products.length === 0) return { mode: 'legacy' };
-
-  let packages: TebexPackage[];
-  try {
-    packages = await getPackages();
-  } catch (e) {
-    console.error('[store] Tebex packages failed:', (e as Error).message);
-    return { mode: 'legacy' };
-  }
+/** Turns the saved rows into what the store shows. Products without a price are left out. */
+export function buildStorefront(rows: StoreRows, mode: StoreMode, currency: string, packages: TebexPackage[]): LiveStorefront {
   const pkg = new Map(packages.map((p) => [String(p.id), p]));
-  const sales = saleByProduct(rows.sales);
-  const currency = packages[0]?.currency ?? 'USD';
+  const tebexPrice = (r: ProductRow) => (r.tebex_package_id ? pkg.get(String(r.tebex_package_id))?.total_price : undefined);
+  const priceOf = (r: ProductRow): number | undefined =>
+    mode === 'tebex' ? tebexPrice(r) : r.price !== null && r.price !== undefined ? Number(r.price) : tebexPrice(r);
 
-  const products: PublicProduct[] = rows.products
-    .filter((r) => r.visible && pkg.has(String(r.tebex_package_id))) // hide products whose Tebex package is gone
-    .map((r) => {
-      const price = round(pkg.get(String(r.tebex_package_id))!.total_price);
-      const sale = sales.get(r.id);
-      return {
-        id: r.id,
-        name: { en: r.name_en, ar: r.name_ar },
-        desc: { en: r.desc_en, ar: r.desc_ar },
-        image: r.image,
-        category: r.category,
-        badge: { en: r.badge_en, ar: r.badge_ar },
-        price,
-        salePercent: sale?.discount_percent ?? 0,
-        salePrice: sale ? round(price * (1 - sale.discount_percent / 100)) : null,
-        saleEnds: sale?.ends_at ?? null,
-      };
-    });
+  // In Tebex mode a discount only exists if it has a Tebex coupon; never show one Tebex won't apply
+  const usableSales = mode === 'tebex' ? rows.sales.filter((s) => s.coupon_code) : rows.sales;
+  const sales = saleByProduct(usableSales);
+
+  const products: PublicProduct[] = rows.products.flatMap((r) => {
+    const raw = priceOf(r);
+    if (!r.visible || raw === undefined) return [];
+    const price = round(raw);
+    const sale = sales.get(r.id);
+    return [{
+      id: r.id,
+      name: { en: r.name_en, ar: r.name_ar },
+      desc: { en: r.desc_en, ar: r.desc_ar },
+      image: r.image,
+      category: r.category,
+      badge: { en: r.badge_en, ar: r.badge_ar },
+      period: r.period ?? 'once',
+      price,
+      salePercent: sale?.discount_percent ?? 0,
+      salePrice: sale ? round(price * (1 - sale.discount_percent / 100)) : null,
+      saleEnds: sale?.ends_at ?? null,
+    }];
+  });
 
   const byId = new Map(products.map((p) => [p.id, p]));
   const bundles: PublicBundle[] = rows.bundles
@@ -107,6 +108,7 @@ export async function getStorefront(): Promise<Storefront> {
     .map((b) => {
       const items = b.product_ids.map((id) => byId.get(id)!);
       const price = round(items.reduce((sum, p) => sum + p.price, 0));
+      const percent = mode === 'tebex' && !b.coupon_code ? 0 : b.discount_percent;
       return {
         id: b.id,
         name: { en: b.name_en, ar: b.name_ar },
@@ -114,25 +116,48 @@ export async function getStorefront(): Promise<Storefront> {
         image: b.image,
         items: items.map((p) => ({ id: p.id, name: p.name })),
         price,
-        discountPercent: b.discount_percent,
-        finalPrice: round(price * (1 - b.discount_percent / 100)),
+        discountPercent: percent,
+        finalPrice: round(price * (1 - percent / 100)),
       };
     });
 
-  const publicSales: PublicSale[] = rows.sales
-    .filter((s) => isSaleActive(s))
+  const publicSales: PublicSale[] = usableSales
+    .filter((s) => isSaleActive(s) && s.product_ids.some((id) => byId.has(id)))
     .map((s) => ({ id: s.id, name: { en: s.name_en, ar: s.name_ar }, percent: s.discount_percent, endsAt: s.ends_at, productIds: s.product_ids }));
 
-  return { mode: 'tebex', currency, products, bundles, sales: publicSales };
+  return { mode, currency, products, bundles, sales: publicSales };
+}
+
+async function loadStorefront(): Promise<{ storefront: Storefront; rows: StoreRows | null }> {
+  const legacy = { storefront: { mode: 'legacy' } as Storefront, rows: null };
+  const [settings, rows] = await Promise.all([getStoreSettings(), loadStoreRows()]);
+  if (!rows || 'error' in rows || rows.products.length === 0) return legacy;
+  const data = rows as StoreRows;
+
+  // Tebex is only needed in Tebex mode, or for linked products that have no own price yet
+  const needsTebex = settings.mode === 'tebex' || data.products.some((p) => (p.price === null || p.price === undefined) && p.tebex_package_id);
+  let packages: TebexPackage[] = [];
+  if (needsTebex && tebexConfigured()) {
+    try {
+      packages = await getPackages();
+    } catch (e) {
+      console.error('[store] Tebex packages failed:', (e as Error).message);
+    }
+  }
+  const currency = settings.mode === 'tebex' ? packages[0]?.currency ?? settings.currency : settings.currency;
+  const storefront = buildStorefront(data, settings.mode, currency, packages);
+  return storefront.products.length ? { storefront, rows: data } : legacy;
+}
+
+export async function getStorefront(): Promise<Storefront> {
+  return (await loadStorefront()).storefront;
 }
 
 /** Active sales marked "show on home", with their products — for the home page banner. */
 export async function getHomeSales() {
-  const sf = await getStorefront().catch(() => ({ mode: 'legacy' }) as Storefront);
-  if (sf.mode !== 'tebex') return null;
-  const rows = await loadStoreRows();
-  if (!rows || 'error' in rows) return null;
-  const homeIds = new Set(rows.sales.filter((s) => s.show_on_home && isSaleActive(s)).map((s) => s.id));
+  const { storefront: sf, rows } = await loadStorefront();
+  if (sf.mode === 'legacy' || !rows) return null;
+  const homeIds = new Set(rows.sales.filter((s) => s.show_on_home).map((s) => s.id));
   const sales = sf.sales.filter((s) => homeIds.has(s.id));
   if (!sales.length) return null;
   const ids = new Set(sales.flatMap((s) => s.productIds));

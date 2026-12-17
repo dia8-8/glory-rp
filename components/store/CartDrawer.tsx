@@ -2,16 +2,19 @@
 import { useEffect, useMemo, useState } from 'react';
 import Image from 'next/image';
 import { AnimatePresence, motion } from 'framer-motion';
-import { X, Trash2, ShoppingCart, Package, Loader2, ShieldCheck, Lock } from 'lucide-react';
+import { signIn, useSession } from 'next-auth/react';
+import { X, Trash2, ShoppingCart, Package, Loader2, ShieldCheck, Lock, Send, CheckCircle2 } from 'lucide-react';
+import { SiDiscord } from 'react-icons/si';
 import { useLang } from '@/lib/providers';
-import { money, type StoreData } from './StoreFront';
+import { money, periodText, type StoreData } from './StoreFront';
+import { BRAND } from '@/lib/brand';
 import type { useCart } from './useCart';
 import BodyPortal from '@/components/BodyPortal';
 
 type Bi = { en: string; ar: string };
-type Line = { kind: 'product' | 'bundle'; id: string; name: Bi; image: string | null; price: number; final: number; note?: Bi };
+type Line = { kind: 'product' | 'bundle'; id: string; name: Bi; image: string | null; price: number; final: number; note?: Bi; period?: string };
 
-/** Side panel with the cart contents, totals and the checkout button. */
+/** Side panel with the cart contents, totals and the "Send order" (or Tebex checkout) button. */
 export default function CartDrawer({
   open, onClose, cart, data, onError,
 }: {
@@ -24,7 +27,20 @@ export default function CartDrawer({
   const { lang } = useLang();
   const isAr = lang === 'ar';
   const tr = (b: Bi) => (isAr ? b.ar || b.en : b.en || b.ar);
+  const orders = data.mode === 'orders';
+  const { status: auth } = useSession();
   const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState('');
+  const [orderError, setOrderError] = useState<string | null>(null);
+  const [sent, setSent] = useState<{ orderNo: number; total: number; currency: string; channel?: string | null } | null>(null);
+
+  // the next time the cart has something in it, show it instead of the last confirmation
+  useEffect(() => {
+    if (!open) return;
+    setOrderError(null);
+    if (cart.items.length) setSent(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
 
   // Turn cart ids into lines; anything no longer sold is dropped
   const lines: Line[] = useMemo(
@@ -32,7 +48,7 @@ export default function CartDrawer({
       cart.items.flatMap<Line>((i) => {
         if (i.kind === 'product') {
           const p = data.products.find((x) => x.id === i.id);
-          return p ? [{ kind: 'product', id: p.id, name: p.name, image: p.image, price: p.price, final: p.salePrice ?? p.price, note: p.salePrice !== null ? { en: `${p.salePercent}% off`, ar: `خصم ${p.salePercent}%` } : undefined }] : [];
+          return p ? [{ kind: 'product', id: p.id, name: p.name, image: p.image, period: p.period, price: p.price, final: p.salePrice ?? p.price, note: p.salePrice !== null ? { en: `${p.salePercent}% off`, ar: `خصم ${p.salePercent}%` } : undefined }] : [];
         }
         const b = data.bundles.find((x) => x.id === i.id);
         return b ? [{ kind: 'bundle', id: b.id, name: b.name, image: b.image, price: b.price, final: b.finalPrice, note: { en: `Bundle · ${b.items.length} items`, ar: `باقة · ${b.items.length} منتجات` } }] : [];
@@ -61,6 +77,23 @@ export default function CartDrawer({
 
   const total = lines.reduce((s, l) => s + l.final, 0);
   const saved = lines.reduce((s, l) => s + (l.price - l.final), 0);
+
+  /** Saves the order and posts it in Discord. Prices are calculated again on the server. */
+  async function sendOrder() {
+    setBusy(true);
+    setOrderError(null);
+    const r = await fetch('/api/store/order', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ items: lines.map(({ kind, id }) => ({ kind, id })), note }),
+    }).catch(() => null);
+    const j = r ? await r.json().catch(() => ({})) : {};
+    setBusy(false);
+    if (!r?.ok) return setOrderError(j.error || (isAr ? 'حدث خطأ، حاول مرة أخرى.' : 'Something went wrong, please try again.'));
+    setSent(j);
+    setNote('');
+    cart.clear();
+  }
 
   async function checkout() {
     setBusy(true);
@@ -102,7 +135,24 @@ export default function CartDrawer({
               <button onClick={onClose} className="btn btn-ghost h-9 w-9 p-0" aria-label={isAr ? 'إغلاق' : 'Close'}><X className="h-5 w-5" /></button>
             </header>
 
-            {lines.length === 0 ? (
+            {sent ? (
+              <div className="grid flex-1 place-items-center overflow-y-auto p-8 text-center" role="status">
+                <div>
+                  <CheckCircle2 className="mx-auto h-16 w-16 text-brand" />
+                  <h3 className="mt-5 text-2xl font-extrabold">{isAr ? 'تم إرسال طلبك!' : 'Order sent!'}</h3>
+                  <p className="mt-2 text-lg font-bold text-brand" dir="ltr">#{sent.orderNo} · {money(sent.total, sent.currency)}</p>
+                  <p className="mx-auto mt-3 max-w-xs text-sm text-white/65">
+                    {sent.channel
+                      ? isAr ? 'فتحنا لك قناة خاصة بطلبك في الديسكورد، سترد الإدارة هناك لإكمال الدفع والتسليم.' : 'A private channel for your order is open on our Discord. Staff will reply there to arrange payment and delivery.'
+                      : isAr ? 'ستتواصل معك الإدارة في الديسكورد لإكمال الدفع والتسليم. احتفظ برقم الطلب.' : 'Staff will contact you on Discord to arrange payment and delivery. Keep your order number.'}
+                  </p>
+                  <div className="mt-6 flex flex-wrap justify-center gap-2">
+                    <a href={sent.channel || BRAND.discord} target="_blank" rel="noreferrer" className={sent.channel ? 'btn btn-primary' : 'btn btn-outline'}><SiDiscord className="h-4 w-4" /> {sent.channel ? (isAr ? 'فتح قناة الطلب' : 'Open order channel') : isAr ? 'فتح الديسكورد' : 'Open Discord'}</a>
+                    <button onClick={onClose} className="btn btn-ghost">{isAr ? 'متابعة التصفح' : 'Keep browsing'}</button>
+                  </div>
+                </div>
+              </div>
+            ) : lines.length === 0 ? (
               <div className="grid flex-1 place-items-center p-8 text-center text-white/50">
                 <div><ShoppingCart className="mx-auto mb-3 h-10 w-10 text-white/20" />{isAr ? 'السلة فارغة.' : 'Your cart is empty.'}</div>
               </div>
@@ -119,6 +169,7 @@ export default function CartDrawer({
                       <p className="mt-0.5 text-sm" dir="ltr">
                         {l.final < l.price && <span className="me-1.5 text-white/40 line-through">{money(l.price, data.currency)}</span>}
                         <span className="font-bold">{money(l.final, data.currency)}</span>
+                        {orders && <span className="text-xs text-white/45" dir="auto">{periodText(l.period, isAr)}</span>}
                       </p>
                     </div>
                     <button onClick={() => cart.remove(l.kind, l.id)} className="btn btn-ghost h-9 w-9 p-0 text-white/50 hover:text-red-300" title={isAr ? 'إزالة' : 'Remove'}>
@@ -129,7 +180,7 @@ export default function CartDrawer({
               </ul>
             )}
 
-            {lines.length > 0 && (
+            {!sent && lines.length > 0 && (
               <footer className="space-y-3 border-t border-white/[0.06] p-5">
                 {saved > 0.009 && (
                   <div className="flex justify-between text-sm text-brand">
@@ -141,6 +192,33 @@ export default function CartDrawer({
                   <span className="text-white/70">{isAr ? 'المجموع' : 'Total'}</span>
                   <span className="text-2xl font-extrabold text-brand" dir="ltr">{money(total, data.currency)}</span>
                 </div>
+                {orders ? (
+                  <>
+                    <label className="block text-sm text-white/70">
+                      {isAr ? 'ملاحظة (اختياري)' : 'Note (optional)'}
+                      <textarea
+                        rows={2}
+                        maxLength={500}
+                        value={note}
+                        onChange={(e) => setNote(e.target.value)}
+                        className="field resize-none text-sm"
+                        placeholder={isAr ? 'مثال: نوع السيارة، نص اللوحة، اسم شخصيتك' : 'e.g. car model, plate text, your character name'}
+                      />
+                    </label>
+                    {orderError && <p role="alert" className="rounded-xl border border-red-400/30 bg-red-400/10 px-3 py-2 text-sm text-red-300">{orderError}</p>}
+                    {auth === 'unauthenticated' ? (
+                      <button onClick={() => signIn('discord', { callbackUrl: '/vipshop' })} className="btn btn-primary h-12 w-full text-base">
+                        <SiDiscord className="h-5 w-5" /> {isAr ? 'سجّل الدخول بالديسكورد لإرسال الطلب' : 'Sign in with Discord to order'}
+                      </button>
+                    ) : (
+                      <button onClick={sendOrder} disabled={busy || auth === 'loading'} className="btn btn-primary h-12 w-full text-base">
+                        {busy ? <Loader2 className="h-5 w-5 animate-spin" /> : <Send className="h-4 w-4 rtl:-scale-x-100" />} {isAr ? 'إرسال الطلب' : 'Send order'}
+                      </button>
+                    )}
+                    <p className="text-center text-xs text-white/40">{isAr ? 'لا يتم خصم أي مبلغ الآن.' : 'Nothing is charged now.'}</p>
+                  </>
+                ) : (
+                  <>
                 {/* What happens next */}
                 <ol className="space-y-1.5 rounded-xl border border-white/[0.06] bg-ink/40 p-3 text-xs text-white/60">
                   {[
@@ -158,12 +236,16 @@ export default function CartDrawer({
                   {busy ? <Loader2 className="h-5 w-5 animate-spin" /> : <Lock className="h-4 w-4" />}
                   {isAr ? 'تسجيل الدخول بـ FiveM والدفع' : 'Log in with FiveM & pay'}
                 </button>
+                  </>
+                )}
                 <button onClick={() => cart.clear()} disabled={busy} className="w-full text-center text-xs text-white/40 hover:text-red-300">
                   {isAr ? 'إفراغ السلة' : 'Empty cart'}
                 </button>
-                <p className="flex items-center justify-center gap-1.5 text-[11px] text-white/35">
-                  <ShieldCheck className="h-3.5 w-3.5 text-brand" /> {isAr ? 'دفع آمن عبر Tebex' : 'Secure payment by Tebex'}
-                </p>
+                {!orders && (
+                  <p className="flex items-center justify-center gap-1.5 text-[11px] text-white/35">
+                    <ShieldCheck className="h-3.5 w-3.5 text-brand" /> {isAr ? 'دفع آمن عبر Tebex' : 'Secure payment by Tebex'}
+                  </p>
+                )}
               </footer>
             )}
           </motion.aside>

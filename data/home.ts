@@ -62,8 +62,8 @@ export const FAQ: { q: Bi; a: Bi }[] = [
   {
     q: { en: 'How do I buy VIP?', ar: 'كيف أشتري VIP؟' },
     a: {
-      en: 'Pick a package in the Store and press “Open Form”. Purchases can’t be changed or refunded afterwards.',
-      ar: 'اختر الباقة من المتجر واضغط “فتح النموذج”. لا يمكن التعديل أو الاسترجاع بعد الشراء.',
+      en: 'Add what you want to the cart in the Store and press “Send order”. Staff will contact you on Discord to complete it. Purchases can’t be changed or refunded afterwards.',
+      ar: 'أضف ما تريد إلى السلة في المتجر واضغط “إرسال الطلب”. ستتواصل معك الإدارة في الديسكورد لإكماله. لا يمكن التعديل أو الاسترجاع بعد الشراء.',
     },
   },
 ];

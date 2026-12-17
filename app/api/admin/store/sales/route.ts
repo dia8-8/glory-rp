@@ -3,9 +3,11 @@ import { requireVipAdmin, dbError } from '@/lib/server/guard';
 import { adminSnapshot, packageIdsFor, readRequest, tebexFailure, txt } from '@/lib/server/storeAdmin';
 import { couponCode, couponsConfigured, createCoupon, deleteCoupon } from '@/lib/server/tebex';
 
+import { getStoreSettings, type StoreMode } from '@/lib/server/storeSettings';
+
 export const dynamic = 'force-dynamic';
 
-function clean(d: Record<string, any>) {
+function clean(d: Record<string, any>, mode: StoreMode) {
   const starts = d.starts_at ? new Date(d.starts_at) : new Date();
   const ends = d.ends_at ? new Date(d.ends_at) : null;
   const row = {
@@ -22,7 +24,7 @@ function clean(d: Record<string, any>) {
   if (!row.product_ids.length) return { error: 'Pick at least one product for the sale.' };
   if (Number.isNaN(starts.getTime()) || (ends && Number.isNaN(ends.getTime()))) return { error: 'Check the dates.' };
   if (ends && ends <= starts) return { error: 'The end must be after the start.' };
-  if (!couponsConfigured()) return { error: 'Add TEBEX_PRIVATE_KEY so sales can create a real Tebex discount.' };
+  if (mode === 'tebex' && !couponsConfigured()) return { error: 'Add TEBEX_PRIVATE_KEY so sales can create a real Tebex discount.' };
   return { row };
 }
 
@@ -31,8 +33,8 @@ function clean(d: Record<string, any>) {
  * sale is active. Tebex coupon dates are whole days, so the coupon runs one extra day; the website
  * only applies it between the exact start and end times.
  */
-async function makeCoupon(client: any, row: ReturnType<typeof clean> & { row: any }) {
-  const r = row.row;
+async function makeCoupon(client: any, mode: StoreMode, r: any): Promise<{ id: string | null; code: string | null }> {
+  if (mode !== 'tebex') return { id: null, code: null }; // in orders mode the site applies the discount itself
   return createCoupon({
     code: couponCode('SALE'),
     packageIds: await packageIdsFor(client, r.product_ids),
@@ -49,17 +51,18 @@ export async function POST(req: Request) {
   const g = await requireVipAdmin();
   if (g.error) return g.error;
   const { data } = await readRequest(req);
-  const c = clean(data);
+  const { mode } = await getStoreSettings();
+  const c = clean(data, mode);
   if ('error' in c) return NextResponse.json({ error: c.error }, { status: 400 });
   let coupon;
   try {
-    coupon = await makeCoupon(g.client, c);
+    coupon = await makeCoupon(g.client, mode, c.row);
   } catch (e) {
     return tebexFailure(e);
   }
   const { error } = await g.client.from('store_sales').insert({ ...toDb(c.row), coupon_id: coupon.id, coupon_code: coupon.code });
   if (error) {
-    await deleteCoupon(coupon.id).catch(() => {});
+    if (coupon.id) await deleteCoupon(coupon.id).catch(() => {});
     return dbError(error.message);
   }
   return adminSnapshot();
@@ -70,14 +73,15 @@ export async function PATCH(req: Request) {
   if (g.error) return g.error;
   const { data } = await readRequest(req);
   if (typeof data.id !== 'string') return NextResponse.json({ error: 'Missing id' }, { status: 400 });
-  const c = clean(data);
+  const { mode } = await getStoreSettings();
+  const c = clean(data, mode);
   if ('error' in c) return NextResponse.json({ error: c.error }, { status: 400 });
   const { data: cur } = await g.client.from('store_sales').select('coupon_id').eq('id', data.id).maybeSingle();
   if (!cur) return NextResponse.json({ error: 'Not found' }, { status: 404 });
 
   let coupon;
   try {
-    coupon = await makeCoupon(g.client, c);
+    coupon = await makeCoupon(g.client, mode, c.row);
   } catch (e) {
     return tebexFailure(e);
   }
@@ -86,7 +90,7 @@ export async function PATCH(req: Request) {
     .update({ ...toDb(c.row), coupon_id: coupon.id, coupon_code: coupon.code })
     .eq('id', data.id);
   if (error) {
-    await deleteCoupon(coupon.id).catch(() => {});
+    if (coupon.id) await deleteCoupon(coupon.id).catch(() => {});
     return dbError(error.message);
   }
   if (cur.coupon_id) await deleteCoupon(cur.coupon_id).catch(() => {});

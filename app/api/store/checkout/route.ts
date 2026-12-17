@@ -3,6 +3,7 @@ import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/auth';
 import { startCheckout, MAX_CART_ITEMS, type CartItem } from '@/lib/server/checkout';
 import { TebexError } from '@/lib/server/tebex';
+import { getStoreSettings } from '@/lib/server/storeSettings';
 
 export const dynamic = 'force-dynamic';
 
@@ -32,6 +33,8 @@ export async function POST(req: Request) {
     if (!items.some((i) => i.kind === kind && i.id === id)) items.push({ kind, id });
   }
   if (!items.length) return NextResponse.json({ error: 'Your cart is empty.' }, { status: 400 });
+
+  if ((await getStoreSettings()).mode !== 'tebex') return NextResponse.json({ error: 'Tebex checkout is switched off.' }, { status: 409 });
 
   const session = await getServerSession(authOptions);
   try {

@@ -4,16 +4,18 @@ import Image from 'next/image';
 import clsx from 'clsx';
 import {
   Plus, Pencil, Trash2, Save, X, ArrowUp, ArrowDown, EyeOff, AlertTriangle, CheckCircle2, Plug, Package,
-  Percent, ShoppingBag, ImagePlus, ExternalLink, Home,
+  Percent, ShoppingBag, ImagePlus, ExternalLink, Home, Settings2, ClipboardList,
 } from 'lucide-react';
 import { useLang } from '@/lib/providers';
 import { api, PageHeader, SetupNeeded, BiInput, Notice } from './ui';
 import { money } from '@/components/store/StoreFront';
+import OrdersPanel from './OrdersPanel';
 
 /* ───────── types (mirror the API) ───────── */
 type Product = {
   id: string; tebex_package_id: string; name_en: string; name_ar: string; desc_en: string; desc_ar: string;
   image: string | null; category: string; badge_en: string; badge_ar: string; visible: boolean; position: number;
+  price: number | null; period: 'once' | 'month' | 'season';
 };
 type Bundle = {
   id: string; name_en: string; name_ar: string; desc_en: string; desc_ar: string; image: string | null;
@@ -26,6 +28,9 @@ type Sale = {
 type TebexPkg = { id: number; name: string; price: number; currency: string; category: string; image: string | null };
 type Snapshot = {
   products: Product[]; bundles: Bundle[]; sales: Sale[];
+  settings: { mode: 'orders' | 'tebex'; currency: string };
+  newOrders: number;
+  ordersChannel: boolean;
   tebex: {
     configured: boolean; coupons: boolean; error: string | null;
     serverKey: { ok: true; server: string } | { ok: false; error: string };
@@ -35,6 +40,12 @@ type Snapshot = {
   };
 };
 
+const PERIODS = [
+  { v: 'once', en: 'One-time', ar: 'مرة واحدة' },
+  { v: 'month', en: 'Monthly', ar: 'شهري' },
+  { v: 'season', en: 'Per season', ar: 'للموسم' },
+];
+const CURRENCIES = ['USD', 'EUR', 'GBP', 'SAR', 'AED'];
 const CATEGORIES = [
   { v: 'business', en: 'Business', ar: 'مشروع' },
   { v: 'vehicle', en: 'Vehicle', ar: 'مركبة' },
@@ -54,10 +65,11 @@ export function guessCategory(tebexCategory?: string | null): string | null {
 }
 
 const SECTIONS = [
+  { key: 'orders', en: 'Orders', ar: 'الطلبات', Icon: ClipboardList },
   { key: 'products', en: 'Products', ar: 'المنتجات', Icon: ShoppingBag },
   { key: 'bundles', en: 'Bundles', ar: 'الباقات', Icon: Package },
   { key: 'sales', en: 'Sales', ar: 'العروض', Icon: Percent },
-  { key: 'connection', en: 'Tebex connection', ar: 'ربط Tebex', Icon: Plug },
+  { key: 'connection', en: 'Settings', ar: 'الإعدادات', Icon: Settings2 },
 ] as const;
 
 /** Sends { data, image? } as multipart (what the store APIs expect) */
@@ -80,7 +92,7 @@ export default function StoreEditor() {
   const { lang } = useLang();
   const isAr = lang === 'ar';
   const [snap, setSnap] = useState<Snapshot | null>(null);
-  const [setup, setSetup] = useState(false);
+  const [setup, setSetup] = useState<string | null>(null); // SQL file that still needs to be run
   const [section, setSection] = useState<(typeof SECTIONS)[number]['key']>('products');
   const [msg, setMsg] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
 
@@ -90,7 +102,7 @@ export default function StoreEditor() {
       if (okText) setMsg({ kind: 'ok', text: okText });
       return true;
     }
-    if (r.error === 'setup-needed') setSetup(true);
+    if (r.error === 'setup-needed') setSetup(r.data?.file || 'supabase/006_store_orders.sql');
     else setMsg({ kind: 'err', text: r.error || 'Error' });
     return false;
   }
@@ -98,25 +110,35 @@ export default function StoreEditor() {
   useEffect(() => {
     api<Snapshot>('/api/admin/store').then((r) => {
       apply(r);
-      if (r.ok && (!r.data.tebex.configured || r.data.tebex.error || !r.data.tebex.packages.length)) setSection('connection');
+      if (!r.ok) return;
+      if (r.data.settings.mode === 'tebex' && (!r.data.tebex.configured || r.data.tebex.error || !r.data.tebex.packages.length)) setSection('connection');
+      else if (r.data.newOrders > 0) setSection('orders');
     });
   }, []);
 
-  if (setup) return <SetupNeeded isAr={isAr} file="supabase/005_store.sql" />;
-  if (!snap) return <div className="h-64 animate-pulse rounded-2xl bg-white/[0.04]" />;
+  if (setup) return <SetupNeeded isAr={isAr} file={setup} />;
+  if (!snap) return msg ? <Notice kind={msg.kind}>{msg.text}</Notice> : <div className="h-64 animate-pulse rounded-2xl bg-white/[0.04]" />;
 
   const pkgById = new Map(snap.tebex.packages.map((p) => [String(p.id), p]));
-  const currency = snap.tebex.store?.currency ?? snap.tebex.packages[0]?.currency ?? 'USD';
-  const ctx = { snap, isAr, pkgById, currency, apply, setMsg };
+  const orders = snap.settings.mode === 'orders';
+  const currency = orders ? snap.settings.currency : snap.tebex.store?.currency ?? snap.tebex.packages[0]?.currency ?? 'USD';
+  // same rule as the store page: own price in orders mode (or the linked package's), Tebex's price in Tebex mode
+  const priceOf = (p?: Product): number | null => {
+    const tebex = p?.tebex_package_id ? pkgById.get(p.tebex_package_id)?.price ?? null : null;
+    return !p ? null : orders && p.price !== null ? Number(p.price) : tebex;
+  };
+  const ctx = { snap, isAr, pkgById, currency, orders, priceOf, apply, setMsg };
 
   return (
     <div>
       <PageHeader
         title={isAr ? 'متجر VIP' : 'VIP store'}
         subtitle={
-          isAr
-            ? 'الدفع والتسليم (داخل اللعبة ورتبة الديسكورد) يتم عبر Tebex. هنا تتحكم بما يظهر في الموقع.'
-            : 'Tebex handles payment and delivery (in game + Discord role). Here you control what the website shows.'
+          orders
+            ? isAr ? 'أضف منتجاتك وأسعارك. طلبات اللاعبين تُحفظ هنا وتُرسل إلى قناة الديسكورد.' : 'Add your products and prices. Player orders are saved here and posted in your Discord channel.'
+            : isAr
+              ? 'الدفع والتسليم (داخل اللعبة ورتبة الديسكورد) يتم عبر Tebex. هنا تتحكم بما يظهر في الموقع.'
+              : 'Tebex handles payment and delivery (in game + Discord role). Here you control what the website shows.'
         }
       >
         <a href="/vipshop" target="_blank" className="btn btn-ghost"><ExternalLink className="h-4 w-4" /> {isAr ? 'عرض المتجر' : 'View store'}</a>
@@ -124,8 +146,8 @@ export default function StoreEditor() {
 
       <div className="mb-6 flex flex-wrap gap-2">
         {SECTIONS.map(({ key, en, ar, Icon }) => {
-          const count = key === 'products' ? snap.products.length : key === 'bundles' ? snap.bundles.length : key === 'sales' ? snap.sales.length : null;
-          const warn = key === 'connection' && (!snap.tebex.configured || !!snap.tebex.error || !snap.tebex.packages.length);
+          const count = key === 'orders' ? snap.newOrders : key === 'products' ? snap.products.length : key === 'bundles' ? snap.bundles.length : key === 'sales' ? snap.sales.length : null;
+          const warn = key === 'connection' && !orders && (!snap.tebex.configured || !!snap.tebex.error || !snap.tebex.packages.length);
           return (
             <button
               key={key}
@@ -142,16 +164,20 @@ export default function StoreEditor() {
 
       {msg && <div className="mb-4"><Notice kind={msg.kind}>{msg.text}</Notice></div>}
 
+      {section === 'orders' && <OrdersPanel isAr={isAr} channelReady={snap.ordersChannel} onNewCount={(n) => setSnap((x) => (x ? { ...x, newOrders: n } : x))} />}
       {section === 'products' && <Products {...ctx} />}
       {section === 'bundles' && <Bundles {...ctx} />}
       {section === 'sales' && <Sales {...ctx} />}
-      {section === 'connection' && <Connection {...ctx} />}
+      {section === 'connection' && <><StoreSettings {...ctx} /><Connection {...ctx} /></>}
     </div>
   );
 }
 
 type Ctx = {
   snap: Snapshot; isAr: boolean; pkgById: Map<string, TebexPkg>; currency: string;
+  /** true = own prices + Send order, false = Tebex checkout */
+  orders: boolean;
+  priceOf: (p?: Product) => number | null;
   apply: (r: { ok: boolean; data: any; error?: string }, okText?: string) => boolean;
   setMsg: (m: { kind: 'ok' | 'err'; text: string } | null) => void;
 };
@@ -185,7 +211,7 @@ function ImagePicker({ current, file, onFile, onRemove, isAr }: { current: strin
   );
 }
 
-function ProductChecklist({ products, selected, onChange, isAr, pkgById, currency }: { products: Product[]; selected: string[]; onChange: (ids: string[]) => void; isAr: boolean; pkgById: Map<string, TebexPkg>; currency: string }) {
+function ProductChecklist({ products, selected, onChange, isAr, priceOf, currency }: { products: Product[]; selected: string[]; onChange: (ids: string[]) => void; isAr: boolean; priceOf: Ctx['priceOf']; currency: string }) {
   const toggle = (id: string) => onChange(selected.includes(id) ? selected.filter((x) => x !== id) : [...selected, id]);
   return (
     <div>
@@ -198,13 +224,13 @@ function ProductChecklist({ products, selected, onChange, isAr, pkgById, currenc
       </div>
       <ul className="mt-1 grid max-h-64 gap-1 overflow-y-auto rounded-xl border border-white/[0.06] p-2 sm:grid-cols-2">
         {products.map((p) => {
-          const pkg = pkgById.get(p.tebex_package_id);
+          const price = priceOf(p);
           return (
             <li key={p.id}>
               <label className="flex cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-sm hover:bg-white/5">
                 <input type="checkbox" className="h-4 w-4 accent-brand" checked={selected.includes(p.id)} onChange={() => toggle(p.id)} />
                 <span className="flex-1 truncate">{isAr ? p.name_ar : p.name_en}</span>
-                {pkg && <span className="text-xs text-white/40" dir="ltr">{money(pkg.price, currency)}</span>}
+                {price !== null && <span className="text-xs text-white/40" dir="ltr">{money(price, currency)}</span>}
               </label>
             </li>
           );
@@ -223,10 +249,10 @@ const RowActions = ({ onEdit, onDelete, isAr, extra }: { onEdit: () => void; onD
 );
 
 /* ───────── Products ───────── */
-type ProductForm = Omit<Product, 'id' | 'position' | 'image'> & { id?: string; image: string | null; removeImage?: boolean };
-const blankProduct = (): ProductForm => ({ tebex_package_id: '', name_en: '', name_ar: '', desc_en: '', desc_ar: '', image: null, category: 'business', badge_en: '', badge_ar: '', visible: true });
+type ProductForm = Omit<Product, 'id' | 'position' | 'image' | 'price'> & { id?: string; image: string | null; price: string; removeImage?: boolean };
+const blankProduct = (): ProductForm => ({ tebex_package_id: '', name_en: '', name_ar: '', desc_en: '', desc_ar: '', image: null, category: 'business', badge_en: '', badge_ar: '', visible: true, price: '', period: 'once' });
 
-function Products({ snap, isAr, pkgById, currency, apply }: Ctx) {
+function Products({ snap, isAr, pkgById, currency, orders, priceOf, apply }: Ctx) {
   const [form, setForm] = useState<ProductForm | null>(null);
   const [file, setFile] = useState<File | null>(null);
   const [busy, setBusy] = useState(false);
@@ -256,7 +282,7 @@ function Products({ snap, isAr, pkgById, currency, apply }: Ctx) {
     if (apply(r, isAr ? 'تم الحفظ — ظاهر في المتجر.' : 'Saved — it’s live in the store.')) { setForm(null); setFile(null); }
   }
   async function remove(p: Product) {
-    if (!confirm(isAr ? 'إزالة المنتج من الموقع؟ (لن يُحذف من Tebex)' : 'Remove this product from the website? (It stays in Tebex.)')) return;
+    if (!confirm(isAr ? 'حذف هذا المنتج من المتجر؟' : 'Delete this product from the store?')) return;
     apply(await api('/api/admin/store/products?id=' + p.id, { method: 'DELETE' }), isAr ? 'تمت الإزالة.' : 'Removed.');
   }
   async function move(i: number, d: -1 | 1) {
@@ -267,10 +293,38 @@ function Products({ snap, isAr, pkgById, currency, apply }: Ctx) {
     apply(await send('/api/admin/store/products', 'PATCH', { order: list.map((p) => p.id) }));
   }
 
+  const tebexSelect = form && (
+            <label className="block">
+              <span className="text-xs font-semibold uppercase tracking-wide text-white/50">{orders ? (isAr ? 'ربط بمنتج Tebex (اختياري)' : 'Link to a Tebex package (optional)') : isAr ? 'منتج Tebex (السعر والتسليم)' : 'Tebex package (price & delivery)'}</span>
+              <select
+                className="field mt-1 text-sm"
+                value={form.tebex_package_id}
+                onChange={(e) => {
+                  const pkg = pkgById.get(e.target.value);
+                  const cat = guessCategory(pkg?.category);
+                  set({
+                    tebex_package_id: e.target.value,
+                    ...(cat ? { category: cat } : {}),
+                    ...(orders && !form.price && pkg ? { price: String(pkg.price) } : {}),
+                    ...(!form.name_en && pkg ? { name_en: pkg.name } : {}),
+                    ...(!form.image && !file && pkg?.image ? { image: pkg.image } : {}),
+                  });
+                }}
+              >
+                <option value="">{orders ? (isAr ? '— بدون —' : '— none —') : isAr ? '— اختر —' : '— choose —'}</option>
+                {snap.tebex.packages.map((p) => (
+                  <option key={p.id} value={String(p.id)}>
+                    {p.name} · {money(p.price, p.currency)}{p.category ? ` · ${p.category}` : ''}{used.has(String(p.id)) && String(p.id) !== form.tebex_package_id ? (isAr ? ' (مضاف)' : ' (already added)') : ''}
+                  </option>
+                ))}
+              </select>
+            </label>
+  );
+
   return (
     <div>
       {!form && (
-        <button onClick={() => { setForm(blankProduct()); setFile(null); }} disabled={!snap.tebex.packages.length} className="btn btn-primary mb-5">
+        <button onClick={() => { setForm(blankProduct()); setFile(null); }} disabled={!orders && !snap.tebex.packages.length} className="btn btn-primary mb-5">
           <Plus className="h-4 w-4" /> {isAr ? 'منتج جديد' : 'New product'}
         </button>
       )}
@@ -279,7 +333,7 @@ function Products({ snap, isAr, pkgById, currency, apply }: Ctx) {
           {busy ? '…' : isAr ? `مطابقة أقسام Tebex (${mismatched.length})` : `Match Tebex categories (${mismatched.length})`}
         </button>
       )}
-      {!snap.tebex.packages.length && !form && (
+      {!orders && !snap.tebex.packages.length && !form && (
         <p className="mb-5 text-sm text-amber-300">
           {snap.tebex.configured && !snap.tebex.error
             ? isAr ? 'Tebex متصل لكن لم يُرجع أي منتج — راجع تبويب ربط Tebex.' : 'Tebex is connected but returned no packages — see the Tebex connection tab.'
@@ -291,32 +345,23 @@ function Products({ snap, isAr, pkgById, currency, apply }: Ctx) {
         <div className="card mb-6 grid gap-5 border-brand/30 p-5 sm:p-6 lg:grid-cols-[280px_1fr]">
           <ImagePicker current={form.removeImage ? null : form.image} file={file} onFile={setFile} onRemove={() => set({ removeImage: true })} isAr={isAr} />
           <div className="space-y-4">
-            <label className="block">
-              <span className="text-xs font-semibold uppercase tracking-wide text-white/50">{isAr ? 'منتج Tebex (السعر والتسليم)' : 'Tebex package (price & delivery)'}</span>
-              <select
-                className="field mt-1 text-sm"
-                value={form.tebex_package_id}
-                onChange={(e) => {
-                  const pkg = pkgById.get(e.target.value);
-                  const cat = guessCategory(pkg?.category);
-                  set({
-                    tebex_package_id: e.target.value,
-                    ...(cat ? { category: cat } : {}),
-                    ...(!form.name_en && pkg ? { name_en: pkg.name } : {}),
-                    ...(!form.image && !file && pkg?.image ? { image: pkg.image } : {}),
-                  });
-                }}
-              >
-                <option value="">{isAr ? '— اختر —' : '— choose —'}</option>
-                {snap.tebex.packages.map((p) => (
-                  <option key={p.id} value={String(p.id)}>
-                    {p.name} · {money(p.price, p.currency)}{p.category ? ` · ${p.category}` : ''}{used.has(String(p.id)) && String(p.id) !== form.tebex_package_id ? (isAr ? ' (مضاف)' : ' (already added)') : ''}
-                  </option>
-                ))}
-              </select>
-            </label>
+            {!orders && tebexSelect}
             <BiInput label={isAr ? 'الاسم' : 'Name'} en={form.name_en} ar={form.name_ar} onEn={(v) => set({ name_en: v })} onAr={(v) => set({ name_ar: v })} max={120} />
             <BiInput label={isAr ? 'الوصف' : 'Description'} textarea rows={3} en={form.desc_en} ar={form.desc_ar} onEn={(v) => set({ desc_en: v })} onAr={(v) => set({ desc_ar: v })} max={1000} />
+            {orders && (
+              <div className="grid gap-4 sm:grid-cols-2">
+                <label>
+                  <span className="text-xs font-semibold uppercase tracking-wide text-white/50">{isAr ? 'السعر' : 'Price'} ({currency})</span>
+                  <input type="number" dir="ltr" min={0} step="0.01" inputMode="decimal" className="field mt-1" value={form.price} onChange={(e) => set({ price: e.target.value })} placeholder="0.00" />
+                </label>
+                <label>
+                  <span className="text-xs font-semibold uppercase tracking-wide text-white/50">{isAr ? 'نوع الدفع' : 'Payment'}</span>
+                  <select className="field mt-1 text-sm" value={form.period} onChange={(e) => set({ period: e.target.value as Product['period'] })}>
+                    {PERIODS.map((x) => <option key={x.v} value={x.v}>{isAr ? x.ar : x.en}</option>)}
+                  </select>
+                </label>
+              </div>
+            )}
             <div className="grid gap-4 sm:grid-cols-[200px_1fr]">
               <label>
                 <span className="text-xs font-semibold uppercase tracking-wide text-white/50">{isAr ? 'القسم' : 'Category'}</span>
@@ -330,6 +375,12 @@ function Products({ snap, isAr, pkgById, currency, apply }: Ctx) {
               <input type="checkbox" className="h-4 w-4 accent-brand" checked={form.visible} onChange={(e) => set({ visible: e.target.checked })} />
               {isAr ? 'ظاهر في المتجر' : 'Visible in the store'}
             </label>
+            {orders && snap.tebex.packages.length > 0 && (
+              <details className="text-sm text-white/60" open={!!form.tebex_package_id}>
+                <summary className="cursor-pointer select-none">{isAr ? 'Tebex (لوقت لاحق)' : 'Tebex (for later)'}</summary>
+                <div className="mt-2">{tebexSelect}</div>
+              </details>
+            )}
             <div className="flex gap-2">
               <button onClick={save} disabled={busy} className="btn btn-primary"><Save className="h-4 w-4" /> {busy ? '…' : isAr ? 'حفظ' : 'Save'}</button>
               <button onClick={() => { setForm(null); setFile(null); }} className="btn btn-ghost"><X className="h-4 w-4" /> {isAr ? 'إلغاء' : 'Cancel'}</button>
@@ -354,21 +405,23 @@ function Products({ snap, isAr, pkgById, currency, apply }: Ctx) {
                 <div className="min-w-0 flex-1">
                   <p className="truncate font-semibold">{isAr ? p.name_ar : p.name_en} {!p.visible && <EyeOff className="inline h-4 w-4 text-white/40" />}</p>
                   <p className="text-xs text-white/45">
-                    {pkg ? (
+                    {priceOf(p) !== null ? (
                       <span>
-                        <span dir="ltr">{money(pkg.price, currency)}</span>
+                        <span dir="ltr">{money(priceOf(p)!, currency)}</span>
+                        {orders && p.period !== 'once' && <> ({PERIODS.find((x) => x.v === p.period)?.[isAr ? 'ar' : 'en']})</>}
+                        {orders && p.price === null && <> · {isAr ? 'سعر Tebex' : 'Tebex price'}</>}
                         {' · '}{isAr ? 'تبويب' : 'Tab'}: <b className="text-white/70">{(CATEGORIES.find((c) => c.v === p.category) ?? CATEGORIES[0])[isAr ? 'ar' : 'en']}</b>
-                        {pkg.category && <> · Tebex: {pkg.category}</>}
-                        {(() => { const w = guessCategory(pkg.category); return w && w !== p.category ? <span className="ms-1 text-amber-300">({isAr ? 'غير مطابق' : 'doesn’t match'})</span> : null; })()}
+                        {pkg?.category && <> · Tebex: {pkg.category}</>}
+                        {(() => { const w = guessCategory(pkg?.category); return w && w !== p.category ? <span className="ms-1 text-amber-300">({isAr ? 'غير مطابق' : 'doesn’t match'})</span> : null; })()}
                       </span>
                     ) : (
-                      <span className="text-amber-300"><AlertTriangle className="inline h-3.5 w-3.5" /> {isAr ? 'المنتج غير موجود في Tebex — مخفي من المتجر' : 'Package not found in Tebex — hidden from the store'}</span>
+                      <span className="text-amber-300"><AlertTriangle className="inline h-3.5 w-3.5" /> {orders ? (isAr ? 'بدون سعر — مخفي من المتجر' : 'No price — hidden from the store') : isAr ? 'المنتج غير موجود في Tebex — مخفي من المتجر' : 'Package not found in Tebex — hidden from the store'}</span>
                     )}
                   </p>
                 </div>
                 <RowActions
                   isAr={isAr}
-                  onEdit={() => { setForm({ ...p, removeImage: false }); setFile(null); window.scrollTo({ top: 0, behavior: 'smooth' }); }}
+                  onEdit={() => { const cur = priceOf(p); setForm({ ...p, price: p.price !== null ? String(p.price) : orders && cur !== null ? String(cur) : '', removeImage: false }); setFile(null); window.scrollTo({ top: 0, behavior: 'smooth' }); }}
                   onDelete={() => remove(p)}
                   extra={<>
                     <button onClick={() => move(i, -1)} disabled={i === 0} className="btn btn-ghost h-9 w-9 p-0"><ArrowUp className="h-4 w-4" /></button>
@@ -388,12 +441,12 @@ function Products({ snap, isAr, pkgById, currency, apply }: Ctx) {
 type BundleForm = Omit<Bundle, 'id' | 'coupon_code'> & { id?: string; removeImage?: boolean };
 const blankBundle = (): BundleForm => ({ name_en: '', name_ar: '', desc_en: '', desc_ar: '', image: null, product_ids: [], discount_percent: 10, visible: true });
 
-function Bundles({ snap, isAr, pkgById, currency, apply }: Ctx) {
+function Bundles({ snap, isAr, currency, orders, priceOf, apply }: Ctx) {
   const [form, setForm] = useState<BundleForm | null>(null);
   const [file, setFile] = useState<File | null>(null);
   const [busy, setBusy] = useState(false);
   const set = (p: Partial<BundleForm>) => setForm((f) => (f ? { ...f, ...p } : f));
-  const priceOf = (ids: string[]) => ids.reduce((s, id) => s + (pkgById.get(snap.products.find((p) => p.id === id)?.tebex_package_id ?? '')?.price ?? 0), 0);
+  const sum = (ids: string[]) => ids.reduce((s, id) => s + (priceOf(snap.products.find((p) => p.id === id)) ?? 0), 0);
 
   async function save() {
     if (!form) return;
@@ -407,7 +460,7 @@ function Bundles({ snap, isAr, pkgById, currency, apply }: Ctx) {
     apply(await api('/api/admin/store/bundles?id=' + b.id, { method: 'DELETE' }), isAr ? 'تم الحذف.' : 'Deleted.');
   }
 
-  const total = form ? priceOf(form.product_ids) : 0;
+  const total = form ? sum(form.product_ids) : 0;
 
   return (
     <div>
@@ -422,7 +475,7 @@ function Bundles({ snap, isAr, pkgById, currency, apply }: Ctx) {
           <div className="space-y-4">
             <BiInput label={isAr ? 'اسم الباقة' : 'Bundle name'} en={form.name_en} ar={form.name_ar} onEn={(v) => set({ name_en: v })} onAr={(v) => set({ name_ar: v })} max={120} />
             <BiInput label={isAr ? 'الوصف' : 'Description'} textarea rows={2} en={form.desc_en} ar={form.desc_ar} onEn={(v) => set({ desc_en: v })} onAr={(v) => set({ desc_ar: v })} max={1000} />
-            <ProductChecklist products={snap.products} selected={form.product_ids} onChange={(ids) => set({ product_ids: ids })} isAr={isAr} pkgById={pkgById} currency={currency} />
+            <ProductChecklist products={snap.products} selected={form.product_ids} onChange={(ids) => set({ product_ids: ids })} isAr={isAr} priceOf={priceOf} currency={currency} />
             <div className="flex flex-wrap items-end gap-4">
               <label>
                 <span className="text-xs font-semibold uppercase tracking-wide text-white/50">{isAr ? 'خصم الباقة %' : 'Bundle discount %'}</span>
@@ -433,7 +486,7 @@ function Bundles({ snap, isAr, pkgById, currency, apply }: Ctx) {
                 <span className="font-bold text-brand">{money(total * (1 - form.discount_percent / 100), currency)}</span>
               </p>
             </div>
-            {form.discount_percent > 0 && !snap.tebex.coupons && (
+            {!orders && form.discount_percent > 0 && !snap.tebex.coupons && (
               <p className="text-sm text-amber-300"><AlertTriangle className="inline h-4 w-4" /> {isAr ? 'الخصم يحتاج TEBEX_PRIVATE_KEY.' : 'Discounts need TEBEX_PRIVATE_KEY.'}</p>
             )}
             <label className="flex items-center gap-2 text-sm text-white/75">
@@ -453,7 +506,7 @@ function Bundles({ snap, isAr, pkgById, currency, apply }: Ctx) {
       ) : (
         <ul className="space-y-2">
           {snap.bundles.map((b) => {
-            const price = priceOf(b.product_ids);
+            const price = sum(b.product_ids);
             return (
               <li key={b.id} className={clsx('card flex flex-wrap items-center gap-4 p-3', !b.visible && 'opacity-60')}>
                 <div className="relative grid h-14 w-24 shrink-0 place-items-center overflow-hidden rounded-lg bg-ink">
@@ -486,7 +539,7 @@ function saleState(s: Sale, now: number) {
   return 'active';
 }
 
-function Sales({ snap, isAr, pkgById, currency, apply }: Ctx) {
+function Sales({ snap, isAr, currency, orders, priceOf, apply }: Ctx) {
   const [form, setForm] = useState<SaleForm | null>(null);
   const [busy, setBusy] = useState(false);
   const [now, setNow] = useState(0);
@@ -498,7 +551,7 @@ function Sales({ snap, isAr, pkgById, currency, apply }: Ctx) {
     setBusy(true);
     const r = await send('/api/admin/store/sales', form.id ? 'PATCH' : 'POST', form);
     setBusy(false);
-    if (apply(r, isAr ? 'تم حفظ العرض وإنشاء الخصم في Tebex.' : 'Sale saved and the discount created in Tebex.')) setForm(null);
+    if (apply(r, orders ? (isAr ? 'تم حفظ العرض.' : 'Sale saved.') : isAr ? 'تم حفظ العرض وإنشاء الخصم في Tebex.' : 'Sale saved and the discount created in Tebex.')) setForm(null);
   }
   async function remove(s: Sale) {
     if (!confirm(isAr ? 'إنهاء وحذف هذا العرض؟' : 'End and delete this sale?')) return;
@@ -513,14 +566,14 @@ function Sales({ snap, isAr, pkgById, currency, apply }: Ctx) {
 
   return (
     <div>
-      {!snap.tebex.coupons && (
+      {!orders && !snap.tebex.coupons && (
         <p className="card mb-5 border-amber-400/30 p-4 text-sm text-amber-300">
           <AlertTriangle className="me-1 inline h-4 w-4" />
           {isAr ? 'العروض تحتاج TEBEX_PRIVATE_KEY لإنشاء خصم حقيقي في Tebex.' : 'Sales need TEBEX_PRIVATE_KEY to create a real discount in Tebex.'}
         </p>
       )}
       {!form && (
-        <button onClick={() => setForm(blankSale())} disabled={!snap.products.length || !snap.tebex.coupons} className="btn btn-primary mb-5">
+        <button onClick={() => setForm(blankSale())} disabled={!snap.products.length || (!orders && !snap.tebex.coupons)} className="btn btn-primary mb-5">
           <Plus className="h-4 w-4" /> {isAr ? 'عرض جديد' : 'New sale'}
         </button>
       )}
@@ -541,7 +594,7 @@ function Sales({ snap, isAr, pkgById, currency, apply }: Ctx) {
               <input type="datetime-local" dir="ltr" className="field mt-1 [color-scheme:dark]" value={toLocalInput(form.ends_at)} onChange={(e) => set({ ends_at: fromLocalInput(e.target.value) })} />
             </label>
           </div>
-          <ProductChecklist products={snap.products} selected={form.product_ids} onChange={(ids) => set({ product_ids: ids })} isAr={isAr} pkgById={pkgById} currency={currency} />
+          <ProductChecklist products={snap.products} selected={form.product_ids} onChange={(ids) => set({ product_ids: ids })} isAr={isAr} priceOf={priceOf} currency={currency} />
           <label className="flex items-center gap-2 text-sm text-white/75">
             <input type="checkbox" className="h-4 w-4 accent-brand" checked={form.show_on_home} onChange={(e) => set({ show_on_home: e.target.checked })} />
             <Home className="h-4 w-4 text-brand" /> {isAr ? 'إظهار العرض في الصفحة الرئيسية' : 'Show this sale on the home page'}
@@ -582,6 +635,42 @@ function Sales({ snap, isAr, pkgById, currency, apply }: Ctx) {
   );
 }
 
+/* ───────── Settings: how the store takes purchases ───────── */
+function StoreSettings({ snap, isAr, orders, apply }: Ctx) {
+  const [busy, setBusy] = useState(false);
+  async function save(patch: Partial<Snapshot['settings']>) {
+    if (patch.mode === 'tebex' && !confirm(isAr ? 'التبديل إلى Tebex؟ ستظهر فقط المنتجات المرتبطة بـ Tebex وبأسعار Tebex، ويتوقف إرسال الطلبات.' : 'Switch to Tebex? Only products linked to a Tebex package will show, with Tebex prices, and Send order stops.')) return;
+    setBusy(true);
+    apply(await api('/api/admin/store/settings', { method: 'PUT', body: JSON.stringify(patch) }), isAr ? 'تم الحفظ.' : 'Saved.');
+    setBusy(false);
+  }
+  const option = (on: boolean, mode: 'orders' | 'tebex', Icon: typeof Plug, title: string, text: string) => (
+    <button onClick={() => !on && save({ mode })} disabled={busy} aria-pressed={on} className={clsx('rounded-xl border p-4 text-start transition', on ? 'border-brand/60 bg-brand/[0.07]' : 'border-white/10 hover:border-white/25')}>
+      <span className="flex items-center gap-2 font-semibold"><Icon className={clsx('h-5 w-5', on ? 'text-brand' : 'text-white/50')} /> {title} {on && <CheckCircle2 className="ms-auto h-5 w-5 text-brand" />}</span>
+      <span className="mt-1 block text-sm text-white/55">{text}</span>
+    </button>
+  );
+  return (
+    <div className="card mb-6 max-w-3xl space-y-4 p-5 sm:p-6">
+      <h2 className="text-lg font-bold">{isAr ? 'طريقة الشراء' : 'How players buy'}</h2>
+      <div className="grid gap-3 sm:grid-cols-2">
+        {option(orders, 'orders', ClipboardList, isAr ? 'إرسال طلب' : 'Send order', isAr ? 'أسعارك الخاصة. الطلب يُحفظ ويُرسل لقناة الديسكورد.' : 'Your own prices. The order is saved and posted in a Discord channel.')}
+        {option(!orders, 'tebex', Plug, 'Tebex', isAr ? 'أسعار Tebex والدفع والتسليم عبر Tebex.' : 'Tebex prices, payment and delivery.')}
+      </div>
+      {orders ? (
+        <label className="block max-w-[200px]">
+          <span className="text-xs font-semibold uppercase tracking-wide text-white/50">{isAr ? 'العملة' : 'Currency'}</span>
+          <select className="field mt-1 text-sm" value={snap.settings.currency} disabled={busy} onChange={(e) => save({ currency: e.target.value })}>
+            {CURRENCIES.map((c) => <option key={c} value={c}>{c}</option>)}
+          </select>
+        </label>
+      ) : (
+        <p className="text-sm text-white/50">{isAr ? 'العروض والباقات التي أُنشئت في وضع "إرسال طلب" تحتاج فتحها وحفظها مرة أخرى ليُنشأ خصمها في Tebex.' : 'Sales and bundles made while using Send order need to be opened and saved again, so their discount is created in Tebex.'}</p>
+      )}
+    </div>
+  );
+}
+
 /* ───────── Connection ───────── */
 function Connection({ snap, isAr }: Ctx) {
   const t = snap.tebex;
@@ -594,6 +683,7 @@ function Connection({ snap, isAr }: Ctx) {
   const code = (s: string) => <code className="rounded bg-white/10 px-1.5 py-0.5 text-brand">{s}</code>;
   return (
     <div className="card max-w-3xl p-5 sm:p-6">
+      <h2 className="mb-4 text-lg font-bold">{isAr ? 'ربط Tebex' : 'Tebex connection'}</h2>
       <ul className="space-y-3">
         <Row
           ok={t.configured && !t.error && !!t.store}

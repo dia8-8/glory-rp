@@ -35,13 +35,15 @@ export default async function VipShopPage({ searchParams }: { searchParams: Reco
           </h1>
           <div className="mx-auto mt-4 h-1 w-16 rounded-full bg-brand" />
           <p className="mt-5 text-base text-white/65">
-            {store.mode === 'tebex'
+            {store.mode === 'orders'
+              ? isAr ? 'اختر ما تريد، أضفه إلى السلة وأرسل طلبك.' : 'Pick what you want, add it to your cart and send your order.'
+              : store.mode === 'tebex'
               ? isAr ? 'اشترِ مباشرة وتصلك المشتريات داخل اللعبة تلقائيًا.' : 'Buy instantly — your items are delivered in game automatically.'
               : isAr ? 'اكتشف باقات VIP الحصرية وقدّم على الباقة المناسبة لك.' : 'Explore exclusive VIP options and apply for your custom package.'}
           </p>
         </header>
 
-        {store.mode === 'tebex' ? (
+        {store.mode !== 'legacy' ? (
           <StoreFront data={store} status={status} reason={reason} />
         ) : (
           <>

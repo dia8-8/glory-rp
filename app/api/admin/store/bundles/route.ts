@@ -3,10 +3,11 @@ import { requireVipAdmin, dbError } from '@/lib/server/guard';
 import { adminSnapshot, packageIdsFor, readRequest, removeImage, tebexFailure, txt, uploadImage } from '@/lib/server/storeAdmin';
 import { couponCode, couponsConfigured, createCoupon, deleteCoupon, getPackages } from '@/lib/server/tebex';
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { getStoreSettings, type StoreMode } from '@/lib/server/storeSettings';
 
 export const dynamic = 'force-dynamic';
 
-function clean(d: Record<string, any>) {
+function clean(d: Record<string, any>, mode: StoreMode) {
   const row = {
     name_en: txt(d.name_en, 120),
     name_ar: txt(d.name_ar, 120),
@@ -18,7 +19,7 @@ function clean(d: Record<string, any>) {
   };
   if (!row.name_en || !row.name_ar) return { error: 'Write the bundle name in English and Arabic.' };
   if (row.product_ids.length < 2) return { error: 'A bundle needs at least 2 products.' };
-  if (row.discount_percent > 0 && !couponsConfigured())
+  if (mode === 'tebex' && row.discount_percent > 0 && !couponsConfigured())
     return { error: 'Add TEBEX_PRIVATE_KEY to give bundles a discount (or set the discount to 0).' };
   return { row };
 }
@@ -27,8 +28,8 @@ function clean(d: Record<string, any>) {
  * The bundle discount is a Tebex coupon limited to the bundle's packages. Its minimum basket value is
  * (almost) the full bundle price, so the code can't be reused to discount a single item.
  */
-async function makeCoupon(client: SupabaseClient, name: string, productIds: string[], percent: number) {
-  if (percent <= 0) return { id: null, code: null };
+async function makeCoupon(client: SupabaseClient, mode: StoreMode, name: string, productIds: string[], percent: number) {
+  if (mode !== 'tebex' || percent <= 0) return { id: null, code: null }; // in orders mode the site applies the discount itself
   const pkgIds = await packageIdsFor(client, productIds);
   const prices = new Map((await getPackages()).map((p) => [p.id, p.base_price]));
   const full = pkgIds.reduce((sum, id) => sum + (prices.get(id) ?? 0), 0);
@@ -45,12 +46,13 @@ export async function POST(req: Request) {
   const g = await requireVipAdmin();
   if (g.error) return g.error;
   const { data, image } = await readRequest(req);
-  const c = clean(data);
+  const { mode } = await getStoreSettings();
+  const c = clean(data, mode);
   if ('error' in c) return NextResponse.json({ error: c.error }, { status: 400 });
 
   let coupon: { id: string | null; code: string | null };
   try {
-    coupon = await makeCoupon(g.client, c.row.name_en, c.row.product_ids, c.row.discount_percent);
+    coupon = await makeCoupon(g.client, mode, c.row.name_en, c.row.product_ids, c.row.discount_percent);
   } catch (e) {
     return tebexFailure(e);
   }
@@ -82,7 +84,8 @@ export async function PATCH(req: Request) {
   if (g.error) return g.error;
   const { data, image } = await readRequest(req);
   if (typeof data.id !== 'string') return NextResponse.json({ error: 'Missing id' }, { status: 400 });
-  const c = clean(data);
+  const { mode } = await getStoreSettings();
+  const c = clean(data, mode);
   if ('error' in c) return NextResponse.json({ error: c.error }, { status: 400 });
 
   const { data: cur } = await g.client.from('store_bundles').select('*').eq('id', data.id).maybeSingle();
@@ -90,12 +93,13 @@ export async function PATCH(req: Request) {
 
   // New coupon first, then swap, then delete the old one — never leaves the bundle without a working discount
   const changed =
+    (mode === 'tebex' && c.row.discount_percent > 0 && !cur.coupon_id) || // made in orders mode, has no coupon yet
     cur.discount_percent !== c.row.discount_percent ||
     JSON.stringify([...cur.product_ids].sort()) !== JSON.stringify([...c.row.product_ids].sort());
   let coupon = { id: cur.coupon_id as string | null, code: cur.coupon_code as string | null };
   if (changed) {
     try {
-      coupon = await makeCoupon(g.client, c.row.name_en, c.row.product_ids, c.row.discount_percent);
+      coupon = await makeCoupon(g.client, mode, c.row.name_en, c.row.product_ids, c.row.discount_percent);
     } catch (e) {
       return tebexFailure(e);
     }

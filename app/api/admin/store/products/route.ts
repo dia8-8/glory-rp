@@ -1,12 +1,17 @@
 import { NextResponse } from 'next/server';
 import { requireVipAdmin, dbError } from '@/lib/server/guard';
 import { adminSnapshot, readRequest, removeImage, txt, uploadImage } from '@/lib/server/storeAdmin';
-import { STORE_CATEGORIES } from '@/lib/server/store';
+import { PERIODS, STORE_CATEGORIES } from '@/lib/server/store';
+import { getStoreSettings, type StoreMode } from '@/lib/server/storeSettings';
 
 export const dynamic = 'force-dynamic';
 
-function clean(d: Record<string, any>) {
+function clean(d: Record<string, any>, mode: StoreMode) {
+  const hasPrice = d.price !== null && d.price !== undefined && String(d.price).trim() !== '';
+  const price = hasPrice ? Math.round(Number(d.price) * 100) / 100 : null;
   const row = {
+    price,
+    period: PERIODS.includes(d.period) ? d.period : 'once',
     tebex_package_id: String(d.tebex_package_id ?? '').replace(/\D/g, ''),
     name_en: txt(d.name_en, 120),
     name_ar: txt(d.name_ar, 120),
@@ -17,8 +22,10 @@ function clean(d: Record<string, any>) {
     badge_ar: txt(d.badge_ar, 30),
     visible: d.visible !== false,
   };
-  if (!row.tebex_package_id) return { error: 'Choose the Tebex package this product sells.' };
   if (!row.name_en || !row.name_ar) return { error: 'Write the product name in English and Arabic.' };
+  if (price !== null && (!Number.isFinite(price) || price < 0 || price > 1_000_000)) return { error: 'Check the price.' };
+  if (mode === 'tebex' && !row.tebex_package_id) return { error: 'Choose the Tebex package this product sells.' };
+  if (mode === 'orders' && price === null && !row.tebex_package_id) return { error: 'Enter a price.' };
   return { row };
 }
 
@@ -27,7 +34,7 @@ export async function POST(req: Request) {
   const g = await requireVipAdmin();
   if (g.error) return g.error;
   const { data, image } = await readRequest(req);
-  const c = clean(data);
+  const c = clean(data, (await getStoreSettings()).mode);
   if ('error' in c) return NextResponse.json({ error: c.error }, { status: 400 });
 
   const { data: last } = await g.client.from('store_products').select('position').order('position', { ascending: false }).limit(1);
@@ -62,7 +69,7 @@ export async function PATCH(req: Request) {
   }
 
   if (typeof data.id !== 'string') return NextResponse.json({ error: 'Missing id' }, { status: 400 });
-  const c = clean(data);
+  const c = clean(data, (await getStoreSettings()).mode);
   if ('error' in c) return NextResponse.json({ error: c.error }, { status: 400 });
 
   const { data: cur } = await g.client.from('store_products').select('image_path').eq('id', data.id).maybeSingle();

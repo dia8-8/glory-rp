@@ -11,15 +11,20 @@ import CartDrawer from './CartDrawer';
 type Bi = { en: string; ar: string };
 type Product = {
   id: string; name: Bi; desc: Bi; image: string | null; category: string; badge: Bi;
-  price: number; salePrice: number | null; salePercent: number; saleEnds: string | null;
+  price: number; salePrice: number | null; salePercent: number; saleEnds: string | null; period: 'once' | 'month' | 'season';
 };
 type Bundle = { id: string; name: Bi; desc: Bi; image: string | null; items: { id: string; name: Bi }[]; price: number; finalPrice: number; discountPercent: number };
 type Sale = { id: string; name: Bi; percent: number; endsAt: string | null; productIds: string[] };
-export type StoreData = { currency: string; products: Product[]; bundles: Bundle[]; sales: Sale[] };
+/** mode "orders": the cart sends an order · "tebex": Tebex checkout */
+export type StoreData = { mode: 'orders' | 'tebex'; currency: string; products: Product[]; bundles: Bundle[]; sales: Sale[] };
 
 const SYMBOL: Record<string, string> = { USD: '$', EUR: '€', GBP: '£', SAR: 'SAR ', AED: 'AED ' };
 /** Same output on server and browser (no Intl), so no hydration mismatch */
 export const money = (n: number, cur: string) => `${SYMBOL[cur] ?? cur + ' '}${n.toFixed(2).replace(/\.00$/, '')}`;
+
+/** "/ month" after the price (nothing for one-time products) */
+export const periodText = (p: string | null | undefined, isAr: boolean) =>
+  p === 'month' ? (isAr ? ' / شهر' : ' / month') : p === 'season' ? (isAr ? ' / موسم' : ' / season') : '';
 
 /** Category sections shown under "All", in this order */
 const CATEGORY_SECTIONS = [
@@ -234,6 +239,7 @@ export default function StoreFront({ data, status, reason }: { data: StoreData; 
                       <div dir="ltr">
                         {p.salePrice !== null && <span className="me-2 text-sm text-white/40 line-through">{money(p.price, data.currency)}</span>}
                         <span className="text-xl font-extrabold text-brand">{money(p.salePrice ?? p.price, data.currency)}</span>
+                        {data.mode === 'orders' && p.period !== 'once' && <span className="text-xs text-white/50" dir="auto">{periodText(p.period, isAr)}</span>}
                       </div>
                       {coveredByBundle.has(p.id) ? (
                         <span className="btn btn-ghost shrink-0 cursor-default text-xs text-white/50"><Package className="h-4 w-4" /> {isAr ? 'ضمن باقة' : 'In a bundle'}</span>
@@ -274,7 +280,11 @@ export default function StoreFront({ data, status, reason }: { data: StoreData; 
 
       <p className="mx-auto mt-12 flex max-w-xl items-center justify-center gap-2 text-center text-xs text-white/45">
         <ShieldCheck className="h-4 w-4 shrink-0 text-brand" />
-        {isAr
+        {data.mode === 'orders'
+          ? isAr
+            ? 'أضف ما تريد إلى السلة وأرسل الطلب. ستتواصل معك الإدارة في الديسكورد لإكمال الدفع والتسليم. لا يتم خصم أي مبلغ من الموقع.'
+            : 'Add what you want to the cart and send your order. Staff will contact you on Discord to arrange payment and delivery. Nothing is charged on this site.'
+          : isAr
           ? 'الدفع الآمن عبر Tebex. تُسلَّم المشتريات داخل اللعبة ورتبة الديسكورد تلقائيًا. لا يمكن الاسترجاع بعد الشراء.'
           : 'Secure payment by Tebex. Items are delivered in game and your Discord role is added automatically. No refunds after purchase.'}
       </p>

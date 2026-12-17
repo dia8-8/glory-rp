@@ -3,6 +3,9 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { NextResponse } from 'next/server';
 import { checkServerKey, getPackagesWithInfo, getWebstore, tebexConfigured, couponsConfigured, TebexError } from './tebex';
 import { loadStoreRows } from './store';
+import { db } from './db';
+import { getStoreSettings } from './storeSettings';
+import { ordersDiscordReady } from './orders';
 
 export const STORE_BUCKET = 'store';
 const MAX_BYTES = 5 * 1024 * 1024;
@@ -50,7 +53,19 @@ export async function adminSnapshot() {
   if (!rows) return NextResponse.json({ error: 'Supabase is not configured' }, { status: 503 });
   if ('error' in rows) {
     const missing = /does not exist|Could not find the table|schema cache/i.test(rows.error ?? '');
-    return NextResponse.json({ error: missing ? 'setup-needed' : rows.error ?? 'Error' }, { status: missing ? 503 : 500 });
+    return NextResponse.json({ error: missing ? 'setup-needed' : rows.error ?? 'Error', file: 'supabase/005_store.sql' }, { status: missing ? 503 : 500 });
+  }
+  // 006 adds own prices and orders; ask for it before anything that needs it
+  const client = db()!;
+  const [orders, priceCol, settings] = await Promise.all([
+    client.from('store_orders').select('id', { count: 'exact' }).eq('status', 'new').limit(1),
+    client.from('store_products').select('price').limit(1),
+    getStoreSettings(),
+  ]);
+  if (orders.error || priceCol.error) {
+    const message = (orders.error ?? priceCol.error)!.message;
+    const missing = /does not exist|Could not find|schema cache/i.test(message);
+    return NextResponse.json({ error: missing ? 'setup-needed' : message, file: 'supabase/006_store_orders.sql' }, { status: missing ? 503 : 500 });
   }
 
   let packages: Awaited<ReturnType<typeof getPackagesWithInfo>>['packages'] = [];
@@ -72,6 +87,9 @@ export async function adminSnapshot() {
 
   return NextResponse.json({
     ...rows,
+    settings,
+    newOrders: orders.count ?? 0,
+    ordersChannel: ordersDiscordReady(),
     tebex: {
       configured: tebexConfigured(),
       coupons: couponsConfigured() && serverKey.ok,
