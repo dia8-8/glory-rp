@@ -4,12 +4,14 @@ import Image from 'next/image';
 import clsx from 'clsx';
 import {
   Plus, Pencil, Trash2, Save, X, ArrowUp, ArrowDown, EyeOff, AlertTriangle, CheckCircle2, Plug, Package,
-  Percent, ShoppingBag, ImagePlus, ExternalLink, Home, Settings2, ClipboardList,
+  Percent, ShoppingBag, ImagePlus, ExternalLink, Home, Settings2, ClipboardList, LayoutGrid, TicketPercent,
 } from 'lucide-react';
 import { useLang } from '@/lib/providers';
 import { api, PageHeader, SetupNeeded, BiInput, Notice } from './ui';
 import { money } from '@/components/store/StoreFront';
 import OrdersPanel from './OrdersPanel';
+import { Categories, Coupons, type Coupon } from './StoreExtras';
+import type { StoreCategoryDef } from '@/lib/storeCategories';
 
 /* ───────── types (mirror the API) ───────── */
 type Product = {
@@ -29,6 +31,9 @@ type TebexPkg = { id: number; name: string; price: number; currency: string; cat
 type Snapshot = {
   products: Product[]; bundles: Bundle[]; sales: Sale[];
   settings: { mode: 'orders' | 'tebex'; currency: string };
+  categories: StoreCategoryDef[];
+  coupons: Coupon[];
+  discordButtons: boolean;
   newOrders: number;
   ordersChannel: boolean;
   tebex: {
@@ -46,12 +51,6 @@ const PERIODS = [
   { v: 'season', en: 'Per season', ar: 'للموسم' },
 ];
 const CURRENCIES = ['USD', 'EUR', 'GBP', 'SAR', 'AED'];
-const CATEGORIES = [
-  { v: 'business', en: 'Business', ar: 'مشروع' },
-  { v: 'vehicle', en: 'Vehicle', ar: 'مركبة' },
-  { v: 'property', en: 'Property & Gangs', ar: 'عقار وعصابة' },
-  { v: 'personal', en: 'Personal', ar: 'شخصي' },
-];
 /** Maps a Tebex category name to one of the store tabs (null if it doesn't clearly match). */
 export function guessCategory(tebexCategory?: string | null): string | null {
   const n = (tebexCategory || '').toLowerCase();
@@ -69,6 +68,8 @@ const SECTIONS = [
   { key: 'products', en: 'Products', ar: 'المنتجات', Icon: ShoppingBag },
   { key: 'bundles', en: 'Bundles', ar: 'الباقات', Icon: Package },
   { key: 'sales', en: 'Sales', ar: 'العروض', Icon: Percent },
+  { key: 'coupons', en: 'Coupons', ar: 'الكوبونات', Icon: TicketPercent },
+  { key: 'categories', en: 'Categories', ar: 'الأقسام', Icon: LayoutGrid },
   { key: 'connection', en: 'Settings', ar: 'الإعدادات', Icon: Settings2 },
 ] as const;
 
@@ -146,7 +147,7 @@ export default function StoreEditor() {
 
       <div className="mb-6 flex flex-wrap gap-2">
         {SECTIONS.map(({ key, en, ar, Icon }) => {
-          const count = key === 'orders' ? snap.newOrders : key === 'products' ? snap.products.length : key === 'bundles' ? snap.bundles.length : key === 'sales' ? snap.sales.length : null;
+          const count = key === 'orders' ? snap.newOrders : key === 'products' ? snap.products.length : key === 'bundles' ? snap.bundles.length : key === 'sales' ? snap.sales.length : key === 'coupons' ? snap.coupons.length : key === 'categories' ? snap.categories.length : null;
           const warn = key === 'connection' && !orders && (!snap.tebex.configured || !!snap.tebex.error || !snap.tebex.packages.length);
           return (
             <button
@@ -164,10 +165,14 @@ export default function StoreEditor() {
 
       {msg && <div className="mb-4"><Notice kind={msg.kind}>{msg.text}</Notice></div>}
 
-      {section === 'orders' && <OrdersPanel isAr={isAr} channelReady={snap.ordersChannel} onNewCount={(n) => setSnap((x) => (x ? { ...x, newOrders: n } : x))} />}
+      {section === 'orders' && <OrdersPanel isAr={isAr} channelReady={snap.ordersChannel} buttonsReady={snap.discordButtons} onNewCount={(n) => setSnap((x) => (x ? { ...x, newOrders: n } : x))} />}
       {section === 'products' && <Products {...ctx} />}
       {section === 'bundles' && <Bundles {...ctx} />}
       {section === 'sales' && <Sales {...ctx} />}
+      {section === 'coupons' && (orders
+        ? <Coupons coupons={snap.coupons} currency={currency} isAr={isAr} apply={apply} setMsg={setMsg} />
+        : <Notice kind="err">{isAr ? 'الكوبونات تعمل في وضع "إرسال طلب" فقط. في وضع Tebex استخدم كوبونات Tebex.' : 'Coupons work with Send order only. In Tebex mode, use Tebex coupons.'}</Notice>)}
+      {section === 'categories' && <Categories categories={snap.categories} products={snap.products} isAr={isAr} apply={apply} />}
       {section === 'connection' && <><StoreSettings {...ctx} /><Connection {...ctx} /></>}
     </div>
   );
@@ -261,7 +266,7 @@ function Products({ snap, isAr, pkgById, currency, orders, priceOf, apply }: Ctx
   // products whose website tab doesn't match their Tebex category
   const mismatched = snap.products
     .map((p) => ({ p, want: guessCategory(pkgById.get(p.tebex_package_id)?.category) }))
-    .filter((x) => x.want && x.want !== x.p.category);
+    .filter((x) => x.want && x.want !== x.p.category && snap.categories.some((c) => c.key === x.want));
 
   async function matchTebexCategories() {
     setBusy(true);
@@ -304,7 +309,7 @@ function Products({ snap, isAr, pkgById, currency, orders, priceOf, apply }: Ctx
                   const cat = guessCategory(pkg?.category);
                   set({
                     tebex_package_id: e.target.value,
-                    ...(cat ? { category: cat } : {}),
+                    ...(cat && snap.categories.some((c) => c.key === cat) ? { category: cat } : {}),
                     ...(orders && !form.price && pkg ? { price: String(pkg.price) } : {}),
                     ...(!form.name_en && pkg ? { name_en: pkg.name } : {}),
                     ...(!form.image && !file && pkg?.image ? { image: pkg.image } : {}),
@@ -324,7 +329,7 @@ function Products({ snap, isAr, pkgById, currency, orders, priceOf, apply }: Ctx
   return (
     <div>
       {!form && (
-        <button onClick={() => { setForm(blankProduct()); setFile(null); }} disabled={!orders && !snap.tebex.packages.length} className="btn btn-primary mb-5">
+        <button onClick={() => { setForm({ ...blankProduct(), category: snap.categories[0]?.key ?? 'business' }); setFile(null); }} disabled={!orders && !snap.tebex.packages.length} className="btn btn-primary mb-5">
           <Plus className="h-4 w-4" /> {isAr ? 'منتج جديد' : 'New product'}
         </button>
       )}
@@ -366,7 +371,7 @@ function Products({ snap, isAr, pkgById, currency, orders, priceOf, apply }: Ctx
               <label>
                 <span className="text-xs font-semibold uppercase tracking-wide text-white/50">{isAr ? 'القسم' : 'Category'}</span>
                 <select className="field mt-1 text-sm" value={form.category} onChange={(e) => set({ category: e.target.value })}>
-                  {CATEGORIES.map((c) => <option key={c.v} value={c.v}>{isAr ? c.ar : c.en}</option>)}
+                  {snap.categories.map((c) => <option key={c.key} value={c.key}>{isAr ? c.ar : c.en}</option>)}
                 </select>
               </label>
               <BiInput label={isAr ? 'شارة (اختياري)' : 'Badge (optional)'} en={form.badge_en} ar={form.badge_ar} onEn={(v) => set({ badge_en: v })} onAr={(v) => set({ badge_ar: v })} max={30} placeholderEn="Popular / New" placeholderAr="الأكثر طلبًا / جديد" />
@@ -410,7 +415,7 @@ function Products({ snap, isAr, pkgById, currency, orders, priceOf, apply }: Ctx
                         <span dir="ltr">{money(priceOf(p)!, currency)}</span>
                         {orders && p.period !== 'once' && <> ({PERIODS.find((x) => x.v === p.period)?.[isAr ? 'ar' : 'en']})</>}
                         {orders && p.price === null && <> · {isAr ? 'سعر Tebex' : 'Tebex price'}</>}
-                        {' · '}{isAr ? 'تبويب' : 'Tab'}: <b className="text-white/70">{(CATEGORIES.find((c) => c.v === p.category) ?? CATEGORIES[0])[isAr ? 'ar' : 'en']}</b>
+                        {' · '}{isAr ? 'تبويب' : 'Tab'}: <b className="text-white/70">{(snap.categories.find((c) => c.key === p.category) ?? snap.categories[0])[isAr ? 'ar' : 'en']}</b>
                         {pkg?.category && <> · Tebex: {pkg.category}</>}
                         {(() => { const w = guessCategory(pkg?.category); return w && w !== p.category ? <span className="ms-1 text-amber-300">({isAr ? 'غير مطابق' : 'doesn’t match'})</span> : null; })()}
                       </span>

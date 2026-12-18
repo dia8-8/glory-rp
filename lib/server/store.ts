@@ -3,11 +3,12 @@
 // none is set); "tebex" mode always uses Tebex.
 import { db } from './db';
 import { getPackages, tebexConfigured, type TebexPackage } from './tebex';
-import { getStoreSettings, type StoreMode } from './storeSettings';
+import { getStoreCategories, getStoreSettings, type StoreMode } from './storeSettings';
+import { DEFAULT_CATEGORIES, type StoreCategoryDef } from '@/lib/storeCategories';
 
 type Bi = { en: string; ar: string };
-export const STORE_CATEGORIES = ['business', 'vehicle', 'property', 'personal'] as const;
-export type StoreCategory = (typeof STORE_CATEGORIES)[number];
+/** key of a category made in the admin page (see lib/storeCategories.ts) */
+export type StoreCategory = string;
 export const PERIODS = ['once', 'month', 'season'] as const;
 export type Period = (typeof PERIODS)[number];
 
@@ -38,7 +39,7 @@ export type PublicBundle = {
   price: number; finalPrice: number; discountPercent: number;
 };
 export type PublicSale = { id: string; name: Bi; percent: number; endsAt: string | null; productIds: string[] };
-export type LiveStorefront = { mode: StoreMode; currency: string; products: PublicProduct[]; bundles: PublicBundle[]; sales: PublicSale[] };
+export type LiveStorefront = { mode: StoreMode; currency: string; categories: StoreCategoryDef[]; products: PublicProduct[]; bundles: PublicBundle[]; sales: PublicSale[] };
 export type Storefront = { mode: 'legacy' } /* nothing to sell yet → old static shop */ | LiveStorefront;
 
 export const round = (n: number) => Math.round(n * 100) / 100;
@@ -72,7 +73,8 @@ export function saleByProduct(sales: SaleRow[]) {
 }
 
 /** Turns the saved rows into what the store shows. Products without a price are left out. */
-export function buildStorefront(rows: StoreRows, mode: StoreMode, currency: string, packages: TebexPackage[]): LiveStorefront {
+export function buildStorefront(rows: StoreRows, mode: StoreMode, currency: string, packages: TebexPackage[], categories: StoreCategoryDef[] = DEFAULT_CATEGORIES): LiveStorefront {
+  const known = new Set(categories.map((c) => c.key));
   const pkg = new Map(packages.map((p) => [String(p.id), p]));
   const tebexPrice = (r: ProductRow) => (r.tebex_package_id ? pkg.get(String(r.tebex_package_id))?.total_price : undefined);
   const priceOf = (r: ProductRow): number | undefined =>
@@ -92,7 +94,7 @@ export function buildStorefront(rows: StoreRows, mode: StoreMode, currency: stri
       name: { en: r.name_en, ar: r.name_ar },
       desc: { en: r.desc_en, ar: r.desc_ar },
       image: r.image,
-      category: r.category,
+      category: known.has(r.category) ? r.category : categories[0].key, // category was deleted → first tab
       badge: { en: r.badge_en, ar: r.badge_ar },
       period: r.period ?? 'once',
       price,
@@ -125,12 +127,12 @@ export function buildStorefront(rows: StoreRows, mode: StoreMode, currency: stri
     .filter((s) => isSaleActive(s) && s.product_ids.some((id) => byId.has(id)))
     .map((s) => ({ id: s.id, name: { en: s.name_en, ar: s.name_ar }, percent: s.discount_percent, endsAt: s.ends_at, productIds: s.product_ids }));
 
-  return { mode, currency, products, bundles, sales: publicSales };
+  return { mode, currency, categories, products, bundles, sales: publicSales };
 }
 
 async function loadStorefront(): Promise<{ storefront: Storefront; rows: StoreRows | null }> {
   const legacy = { storefront: { mode: 'legacy' } as Storefront, rows: null };
-  const [settings, rows] = await Promise.all([getStoreSettings(), loadStoreRows()]);
+  const [settings, rows, categories] = await Promise.all([getStoreSettings(), loadStoreRows(), getStoreCategories()]);
   if (!rows || 'error' in rows || rows.products.length === 0) return legacy;
   const data = rows as StoreRows;
 
@@ -145,7 +147,7 @@ async function loadStorefront(): Promise<{ storefront: Storefront; rows: StoreRo
     }
   }
   const currency = settings.mode === 'tebex' ? packages[0]?.currency ?? settings.currency : settings.currency;
-  const storefront = buildStorefront(data, settings.mode, currency, packages);
+  const storefront = buildStorefront(data, settings.mode, currency, packages, categories);
   return storefront.products.length ? { storefront, rows: data } : legacy;
 }
 

@@ -4,8 +4,8 @@ import { NextResponse } from 'next/server';
 import { checkServerKey, getPackagesWithInfo, getWebstore, tebexConfigured, couponsConfigured, TebexError } from './tebex';
 import { loadStoreRows } from './store';
 import { db } from './db';
-import { getStoreSettings } from './storeSettings';
-import { ordersDiscordReady } from './orders';
+import { getStoreCategories, getStoreSettings } from './storeSettings';
+import { buttonsEnabled, ordersDiscordReady } from './orders';
 
 export const STORE_BUCKET = 'store';
 const MAX_BYTES = 5 * 1024 * 1024;
@@ -67,6 +67,20 @@ export async function adminSnapshot() {
     const missing = /does not exist|Could not find|schema cache/i.test(message);
     return NextResponse.json({ error: missing ? 'setup-needed' : message, file: 'supabase/006_store_orders.sql' }, { status: missing ? 503 : 500 });
   }
+  // 007 adds coupons and claims
+  const [coupons, couponUses, claimCol, categories] = await Promise.all([
+    client.from('store_coupons').select('*').order('created_at', { ascending: false }),
+    client.from('store_orders').select('coupon_code').not('coupon_code', 'is', null).neq('status', 'cancelled'),
+    client.from('store_orders').select('claimed_by').limit(1),
+    getStoreCategories(),
+  ]);
+  if (coupons.error || couponUses.error || claimCol.error) {
+    const message = (coupons.error ?? couponUses.error ?? claimCol.error)!.message;
+    const missing = /does not exist|Could not find|schema cache/i.test(message);
+    return NextResponse.json({ error: missing ? 'setup-needed' : message, file: 'supabase/007_store_coupons.sql' }, { status: missing ? 503 : 500 });
+  }
+  const used: Record<string, number> = {};
+  for (const u of couponUses.data as { coupon_code: string }[]) used[u.coupon_code] = (used[u.coupon_code] ?? 0) + 1;
 
   let packages: Awaited<ReturnType<typeof getPackagesWithInfo>>['packages'] = [];
   let packageInfo: Awaited<ReturnType<typeof getPackagesWithInfo>>['info'] | null = null;
@@ -88,6 +102,9 @@ export async function adminSnapshot() {
   return NextResponse.json({
     ...rows,
     settings,
+    categories,
+    coupons: (coupons.data as any[]).map((c) => ({ ...c, uses: used[c.code] ?? 0 })),
+    discordButtons: buttonsEnabled(),
     newOrders: orders.count ?? 0,
     ordersChannel: ordersDiscordReady(),
     tebex: {

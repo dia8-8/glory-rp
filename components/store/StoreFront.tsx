@@ -2,7 +2,9 @@
 import { useEffect, useMemo, useState } from 'react';
 import Image from 'next/image';
 import { motion, AnimatePresence } from 'framer-motion';
-import { ShoppingCart, Package, Percent, Timer, CheckCircle2, XCircle, ShieldCheck, Check, Store, Car, Home, User } from 'lucide-react';
+import { ShoppingCart, Package, Percent, Timer, CheckCircle2, XCircle, ShieldCheck, Check } from 'lucide-react';
+import { DEFAULT_CATEGORIES, type StoreCategoryDef } from '@/lib/storeCategories';
+import { categoryIcon } from './categoryIcons';
 import clsx from 'clsx';
 import { useLang } from '@/lib/providers';
 import { useCart } from './useCart';
@@ -16,7 +18,7 @@ type Product = {
 type Bundle = { id: string; name: Bi; desc: Bi; image: string | null; items: { id: string; name: Bi }[]; price: number; finalPrice: number; discountPercent: number };
 type Sale = { id: string; name: Bi; percent: number; endsAt: string | null; productIds: string[] };
 /** mode "orders": the cart sends an order · "tebex": Tebex checkout */
-export type StoreData = { mode: 'orders' | 'tebex'; currency: string; products: Product[]; bundles: Bundle[]; sales: Sale[] };
+export type StoreData = { mode: 'orders' | 'tebex'; currency: string; categories?: StoreCategoryDef[]; products: Product[]; bundles: Bundle[]; sales: Sale[] };
 
 const SYMBOL: Record<string, string> = { USD: '$', EUR: '€', GBP: '£', SAR: 'SAR ', AED: 'AED ' };
 /** Same output on server and browser (no Intl), so no hydration mismatch */
@@ -26,22 +28,11 @@ export const money = (n: number, cur: string) => `${SYMBOL[cur] ?? cur + ' '}${n
 export const periodText = (p: string | null | undefined, isAr: boolean) =>
   p === 'month' ? (isAr ? ' / شهر' : ' / month') : p === 'season' ? (isAr ? ' / موسم' : ' / season') : '';
 
-/** Category sections shown under "All", in this order */
-const CATEGORY_SECTIONS = [
-  { key: 'business', en: 'Businesses', ar: 'المشاريع', Icon: Store },
-  { key: 'vehicle', en: 'Vehicles', ar: 'المركبات', Icon: Car },
-  { key: 'property', en: 'Property & Gangs', ar: 'العقارات والعصابات', Icon: Home },
-  { key: 'personal', en: 'Personal', ar: 'شخصي', Icon: User },
-];
-
-const TABS = [
+/** Fixed tabs before the categories made in the admin page */
+const FIXED_TABS = [
   { key: 'all', en: 'All', ar: 'الكل' },
   { key: 'bundles', en: 'Bundles', ar: 'الباقات' },
   { key: 'sale', en: 'On sale', ar: 'عروض' },
-  { key: 'business', en: 'Businesses', ar: 'المشاريع' },
-  { key: 'vehicle', en: 'Vehicles', ar: 'المركبات' },
-  { key: 'property', en: 'Property & Gangs', ar: 'العقارات والعصابات' },
-  { key: 'personal', en: 'Personal', ar: 'شخصي' },
 ];
 
 /** "2d 4h 10m" countdown, rendered only in the browser */
@@ -81,7 +72,8 @@ export default function StoreFront({ data, status, reason }: { data: StoreData; 
     for (const p of data.products) c[p.category] = (c[p.category] ?? 0) + 1;
     return c;
   }, [data]);
-  const tabs = TABS.filter((t) => t.key === 'all' || counts[t.key]);
+  const categories = data.categories?.length ? data.categories : DEFAULT_CATEGORIES;
+  const tabs = [...FIXED_TABS, ...categories.map((c) => ({ key: c.key, en: c.en, ar: c.ar }))].filter((t) => t.key === 'all' || counts[t.key]);
 
   const products = tab === 'all' ? data.products : tab === 'sale' ? data.products.filter((p) => p.salePrice !== null) : data.products.filter((p) => p.category === tab);
   const showBundles = (tab === 'all' || tab === 'bundles') && data.bundles.length > 0;
@@ -201,7 +193,7 @@ export default function StoreFront({ data, status, reason }: { data: StoreData; 
       {/* Products — grouped by category under "All", one grid otherwise */}
       {tab !== 'bundles' &&
         (tab === 'all'
-          ? CATEGORY_SECTIONS.map((c) => ({ ...c, items: data.products.filter((p) => p.category === c.key) }))
+          ? categories.map((c) => ({ ...c, Icon: categoryIcon(c.icon), items: data.products.filter((p) => p.category === c.key) }))
           : [{ key: tab, en: '', ar: '', Icon: null, items: products }]
         )
           .filter((g) => g.items.length > 0)

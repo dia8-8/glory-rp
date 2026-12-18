@@ -1,12 +1,12 @@
 import { NextResponse } from 'next/server';
 import { requireVipAdmin, dbError } from '@/lib/server/guard';
 import { adminSnapshot, readRequest, removeImage, txt, uploadImage } from '@/lib/server/storeAdmin';
-import { PERIODS, STORE_CATEGORIES } from '@/lib/server/store';
-import { getStoreSettings, type StoreMode } from '@/lib/server/storeSettings';
+import { PERIODS } from '@/lib/server/store';
+import { getStoreCategories, getStoreSettings, type StoreMode } from '@/lib/server/storeSettings';
 
 export const dynamic = 'force-dynamic';
 
-function clean(d: Record<string, any>, mode: StoreMode) {
+function clean(d: Record<string, any>, mode: StoreMode, categories: string[]) {
   const hasPrice = d.price !== null && d.price !== undefined && String(d.price).trim() !== '';
   const price = hasPrice ? Math.round(Number(d.price) * 100) / 100 : null;
   const row = {
@@ -17,7 +17,7 @@ function clean(d: Record<string, any>, mode: StoreMode) {
     name_ar: txt(d.name_ar, 120),
     desc_en: txt(d.desc_en, 1000),
     desc_ar: txt(d.desc_ar, 1000),
-    category: STORE_CATEGORIES.includes(d.category) ? d.category : 'business',
+    category: categories.includes(d.category) ? d.category : categories[0],
     badge_en: txt(d.badge_en, 30),
     badge_ar: txt(d.badge_ar, 30),
     visible: d.visible !== false,
@@ -34,7 +34,8 @@ export async function POST(req: Request) {
   const g = await requireVipAdmin();
   if (g.error) return g.error;
   const { data, image } = await readRequest(req);
-  const c = clean(data, (await getStoreSettings()).mode);
+  const [settings, cats] = await Promise.all([getStoreSettings(), getStoreCategories()]);
+  const c = clean(data, settings.mode, cats.map((x) => x.key));
   if ('error' in c) return NextResponse.json({ error: c.error }, { status: 400 });
 
   const { data: last } = await g.client.from('store_products').select('position').order('position', { ascending: false }).limit(1);
@@ -69,7 +70,8 @@ export async function PATCH(req: Request) {
   }
 
   if (typeof data.id !== 'string') return NextResponse.json({ error: 'Missing id' }, { status: 400 });
-  const c = clean(data, (await getStoreSettings()).mode);
+  const [settings, cats] = await Promise.all([getStoreSettings(), getStoreCategories()]);
+  const c = clean(data, settings.mode, cats.map((x) => x.key));
   if ('error' in c) return NextResponse.json({ error: c.error }, { status: 400 });
 
   const { data: cur } = await g.client.from('store_products').select('image_path').eq('id', data.id).maybeSingle();

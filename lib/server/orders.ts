@@ -5,6 +5,7 @@ import { SITE } from '@/lib/site';
 import { round, type LiveStorefront, type Period } from './store';
 import type { Message } from './messages';
 import { vipAdminRoleIds } from './discord';
+import { applyCoupon } from './coupons';
 
 export type CartItem = { kind: 'product' | 'bundle'; id: string };
 export type OrderStatus = 'new' | 'in_progress' | 'completed' | 'cancelled';
@@ -21,13 +22,11 @@ export type OrderRow = {
   id: string; order_no: number; discord_id: string; discord_name: string; avatar: string | null;
   items: OrderLine[]; subtotal: number; total: number; currency: string; note: string; status: OrderStatus;
   staff_note: string | null; handled_by: string | null; handled_at: string | null; discord_sent: boolean; channel_id: string | null; created_at: string;
+  coupon_code?: string | null; discount?: number; claimed_by?: string | null; claimed_by_id?: string | null;
 };
 
-export class OrderError extends Error {
-  constructor(message: string, public status = 400) {
-    super(message);
-  }
-}
+export { OrderError } from './orderError';
+import { OrderError } from './orderError';
 
 /** Prices a cart from the store's data. Prices sent by the browser are never used. */
 export function priceCart(items: CartItem[], sf: LiveStorefront) {
@@ -68,7 +67,7 @@ const PLAYER_CLOSED = VIEW | HISTORY; // after complete/cancel: can read, can't 
 
 const snowflake = (v?: string) => (v && /^\d{5,25}$/.test(v.trim()) ? v.trim() : null);
 /** Role pinged and allowed in order channels (falls back to the VIP tickets role). */
-const ordersRole = () => snowflake(process.env.DISCORD_ORDERS_ROLE_ID) ?? snowflake(process.env.DISCORD_ROLEID_TICKET_VIP);
+export const ordersRole = () => snowflake(process.env.DISCORD_ORDERS_ROLE_ID) ?? snowflake(process.env.DISCORD_ROLEID_TICKET_VIP);
 const category = () => snowflake(process.env.DISCORD_ORDERS_CATEGORY_ID);
 const guild = () => snowflake(process.env.DISCORD_GUILD_ID);
 
@@ -76,9 +75,25 @@ const guild = () => snowflake(process.env.DISCORD_GUILD_ID);
 export const ordersDiscordReady = () =>
   !!((category() && guild() && process.env.DISCORD_BOT_TOKEN) || process.env.DISCORD_ORDERS_WEBHOOK || process.env.DISCORD_TICKET_VIP_WEBHOOK);
 
+/** Claim / Delete buttons need the website set as the bot's Interactions Endpoint (DISCORD_PUBLIC_KEY). */
+export const buttonsEnabled = () => !!process.env.DISCORD_PUBLIC_KEY?.trim();
+
+/** Buttons under the order message in its channel. */
+export function orderButtons(orderId: string, claimedBy?: string | null) {
+  return [{
+    type: 1,
+    components: [
+      claimedBy
+        ? { type: 2, style: 2, label: cut(`Claimed by ${claimedBy}`, 80), emoji: { name: '🙋' }, custom_id: `order:claim:${orderId}`, disabled: true }
+        : { type: 2, style: 3, label: 'Claim', emoji: { name: '🙋' }, custom_id: `order:claim:${orderId}` },
+      { type: 2, style: 4, label: 'Delete channel', emoji: { name: '🗑️' }, custom_id: `order:delete:${orderId}` },
+    ],
+  }];
+}
+
 export const channelUrl = (channelId: string | null | undefined) => (channelId && guild() ? `https://discord.com/channels/${guild()}/${channelId}` : null);
 
-async function bot(path: string, init: { method: string; body?: unknown }) {
+export async function bot(path: string, init: { method: string; body?: unknown }) {
   const r = await fetch(API + path, {
     method: init.method,
     headers: { Authorization: `Bot ${process.env.DISCORD_BOT_TOKEN}`, 'Content-Type': 'application/json', 'X-Audit-Log-Reason': 'VIP store order' },
@@ -123,6 +138,7 @@ export function orderPayload(o: OrderRow, inChannel = false) {
         description: cut(lines.join('\n'), 4000),
         fields: [
           { name: 'Total', value: `**${cash(o.total, o.currency)}**${saved > 0 ? ` (saved ${cash(saved, o.currency)})` : ''}`, inline: true },
+          ...(o.coupon_code ? [{ name: 'Coupon', value: `\`${o.coupon_code}\` −${cash(Number(o.discount ?? 0), o.currency)}`, inline: true }] : []),
           { name: 'Discord ID', value: o.discord_id, inline: true },
           ...(o.note ? [{ name: 'Player note', value: '```' + cut(o.note.replace(/```/g, "'''"), 1000) + '```', inline: false }] : []),
         ],
@@ -161,7 +177,7 @@ async function openChannel(o: OrderRow): Promise<{ ok: true; channelId: string }
   }
   const channelId = String(ch.data.id);
   const { username: _u, ...msg } = orderPayload(o, true);
-  const sent = await bot(`/channels/${channelId}/messages`, { method: 'POST', body: msg });
+  const sent = await bot(`/channels/${channelId}/messages`, { method: 'POST', body: buttonsEnabled() ? { ...msg, components: orderButtons(o.id) } : msg });
   if (!sent.ok) console.error(`[orders] channel opened but message failed (${sent.status})`);
   return { ok: true, channelId };
 }
@@ -232,11 +248,15 @@ export async function updateOrderChannel(o: OrderRow, status: OrderStatus, note:
 
 /** Saves the order, then posts it. A Discord problem never loses the order. */
 export async function createOrder(opts: {
-  discordId: string; discordName: string; avatar: string | null; items: CartItem[]; note: string; storefront: LiveStorefront;
+  discordId: string; discordName: string; avatar: string | null; items: CartItem[]; note: string; storefront: LiveStorefront; coupon?: string;
 }): Promise<OrderRow> {
   const client = db();
   if (!client) throw new OrderError('The store is not set up yet.', 503);
-  const { lines, subtotal, total } = priceCart(opts.items, opts.storefront);
+  const priced = priceCart(opts.items, opts.storefront);
+  const { lines, subtotal } = priced;
+  // coupon is checked again here: what the cart showed is never trusted
+  const coupon = opts.coupon?.trim() ? await applyCoupon(client, opts.coupon, opts.discordId, priced.total) : null;
+  const total = round(priced.total - (coupon?.discount ?? 0));
 
   const open = await client.from('store_orders').select('id', { count: 'exact', head: true }).eq('discord_id', opts.discordId).eq('status', 'new');
   if ((open.count ?? 0) >= MAX_OPEN_ORDERS)
@@ -253,6 +273,7 @@ export async function createOrder(opts: {
       total,
       currency: opts.storefront.currency,
       note: opts.note.trim().slice(0, MAX_NOTE),
+      ...(coupon ? { coupon_code: coupon.code, discount: coupon.discount } : {}),
     })
     .select('*')
     .single();

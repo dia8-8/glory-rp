@@ -18,6 +18,20 @@ export async function getMemberRoles(discordId: string): Promise<string[] | null
   }
 }
 
+/** Display name of a server member (server nickname → global name → username), or null if not in the server. */
+export async function getMemberName(discordId: string): Promise<string | null> {
+  const guild = process.env.DISCORD_GUILD_ID;
+  if (!guild || !process.env.DISCORD_BOT_TOKEN || !/^\d{5,25}$/.test(discordId)) return null;
+  try {
+    const r = await fetch(`${API}/guilds/${guild}/members/${discordId}`, { headers: headers(), cache: 'no-store' });
+    if (!r.ok) return null;
+    const m = await r.json();
+    return m.nick || m.user?.global_name || m.user?.username || null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Staff = anyone with a role listed in DISCORD_STAFF_ROLE_IDS (comma separated),
  * falling back to DISCORD_INTERVIEW_REVIEW_ROLE_ID (the role pinged for interviews).

@@ -12,6 +12,7 @@ type Order = {
   id: string; order_no: number; discord_id: string; discord_name: string; avatar: string | null; items: Line[];
   subtotal: number; total: number; currency: string; note: string; status: Status; staff_note: string | null;
   handled_by: string | null; discord_sent: boolean; channel_url: string | null; created_at: string;
+  coupon_code?: string | null; discount?: number; claimed_by?: string | null;
 };
 
 const TABS: { key: Status | 'all'; en: string; ar: string }[] = [
@@ -30,7 +31,7 @@ const STYLE: Record<Status, string> = {
 const PERIOD = { once: { en: '', ar: '' }, month: { en: ' / month', ar: ' / شهر' }, season: { en: ' / season', ar: ' / موسم' } };
 
 /** Orders sent from the cart: review, change status, tell the player, post again in Discord. */
-export default function OrdersPanel({ isAr, channelReady, onNewCount }: { isAr: boolean; channelReady: boolean; onNewCount: (n: number) => void }) {
+export default function OrdersPanel({ isAr, channelReady, buttonsReady, onNewCount }: { isAr: boolean; channelReady: boolean; buttonsReady?: boolean; onNewCount: (n: number) => void }) {
   const [tab, setTab] = useState<Status | 'all'>('new');
   const [q, setQ] = useState('');
   const [items, setItems] = useState<Order[] | null>(null);
@@ -64,6 +65,13 @@ export default function OrdersPanel({ isAr, channelReady, onNewCount }: { isAr: 
           <AlertTriangle className="me-1 inline h-4 w-4" />
           {isAr ? 'الطلبات تُحفظ هنا لكن لا تصل للديسكورد: أضف ' : 'Orders are saved here but don’t reach Discord: add '}
           <code className="rounded bg-white/10 px-1.5">DISCORD_ORDERS_CATEGORY_ID</code>
+        </p>
+      )}
+      {channelReady && buttonsReady === false && (
+        <p className="card mb-5 p-4 text-sm text-white/55">
+          {isAr ? 'أزرار "استلام" و"حذف القناة" في الديسكورد غير مفعلة: أضف ' : 'The Discord Claim / Delete channel buttons are off: add '}
+          <code className="rounded bg-white/10 px-1.5">DISCORD_PUBLIC_KEY</code>
+          {isAr ? ' واضبط رابط Interactions Endpoint.' : ' and set the Interactions Endpoint URL.'}
         </p>
       )}
       <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
@@ -145,7 +153,10 @@ function OrderCard({ order: o, isAr, open, onToggle, onChanged }: { order: Order
           <span className="block text-lg font-extrabold text-brand" dir="ltr">{money(Number(o.total), o.currency)}</span>
           <span className="block text-xs text-white/40">{timeAgo(o.created_at, isAr)}</span>
         </span>
-        <span className={clsx('rounded-md px-2 py-0.5 text-xs font-semibold ring-1', STYLE[o.status])}>{isAr ? label.ar : label.en}</span>
+        <span className="flex flex-col items-end gap-1">
+          <span className={clsx('rounded-md px-2 py-0.5 text-xs font-semibold ring-1', STYLE[o.status])}>{isAr ? label.ar : label.en}</span>
+          {o.claimed_by && <span className="text-[11px] text-white/45">🙋 {o.claimed_by}</span>}
+        </span>
       </button>
 
       {open && (
@@ -165,6 +176,12 @@ function OrderCard({ order: o, isAr, open, onToggle, onChanged }: { order: Order
             ))}
           </ul>
 
+          {o.coupon_code && (
+            <p className="flex justify-between rounded-xl border border-brand/20 bg-brand/[0.06] px-3 py-2 text-sm">
+              <span>{isAr ? 'كوبون' : 'Coupon'} <b className="font-mono" dir="ltr">{o.coupon_code}</b></span>
+              <span className="font-semibold text-brand" dir="ltr">−{money(Number(o.discount ?? 0), o.currency)}</span>
+            </p>
+          )}
           {o.note && (
             <div className="rounded-xl bg-ink/50 p-3 text-sm">
               <p className="text-xs font-semibold uppercase tracking-wide text-white/45">{isAr ? 'ملاحظة اللاعب' : 'Player note'}</p>

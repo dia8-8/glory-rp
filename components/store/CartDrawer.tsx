@@ -3,7 +3,7 @@ import { useEffect, useMemo, useState } from 'react';
 import Image from 'next/image';
 import { AnimatePresence, motion } from 'framer-motion';
 import { signIn, useSession } from 'next-auth/react';
-import { X, Trash2, ShoppingCart, Package, Loader2, ShieldCheck, Lock, Send, CheckCircle2 } from 'lucide-react';
+import { X, Trash2, ShoppingCart, Package, Loader2, ShieldCheck, Lock, Send, CheckCircle2, TicketPercent } from 'lucide-react';
 import { SiDiscord } from 'react-icons/si';
 import { useLang } from '@/lib/providers';
 import { money, periodText, type StoreData } from './StoreFront';
@@ -32,6 +32,12 @@ export default function CartDrawer({
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState('');
   const [orderError, setOrderError] = useState<string | null>(null);
+  // coupon code: checked by the server for this player and cart, and again when the order is sent
+  const [couponOpen, setCouponOpen] = useState(false);
+  const [couponInput, setCouponInput] = useState('');
+  const [coupon, setCoupon] = useState<{ code: string; discount: number } | null>(null);
+  const [couponBusy, setCouponBusy] = useState(false);
+  const [couponError, setCouponError] = useState<string | null>(null);
   const [sent, setSent] = useState<{ orderNo: number; total: number; currency: string; channel?: string | null } | null>(null);
 
   // the next time the cart has something in it, show it instead of the last confirmation
@@ -75,8 +81,38 @@ export default function CartDrawer({
     };
   }, [open, onClose]);
 
-  const total = lines.reduce((s, l) => s + l.final, 0);
+  const itemsTotal = lines.reduce((s, l) => s + l.final, 0);
+  const total = Math.max(0, itemsTotal - (coupon?.discount ?? 0));
   const saved = lines.reduce((s, l) => s + (l.price - l.final), 0);
+
+  async function checkCoupon(code: string, quiet = false) {
+    if (!code.trim()) return;
+    if (auth === 'unauthenticated') return setCouponError(isAr ? 'سجّل الدخول بالديسكورد لاستخدام الكوبون.' : 'Sign in with Discord to use a coupon.');
+    setCouponBusy(true);
+    if (!quiet) setCouponError(null);
+    const r = await fetch('/api/store/coupon', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code, items: lines.map(({ kind, id }) => ({ kind, id })) }),
+    }).catch(() => null);
+    const j = r ? await r.json().catch(() => ({})) : {};
+    setCouponBusy(false);
+    if (r?.ok) {
+      setCoupon({ code: j.code, discount: j.discount });
+      setCouponError(null);
+    } else {
+      setCoupon(null);
+      setCouponError(j.error || (isAr ? 'تعذر التحقق من الكوبون.' : 'Could not check the coupon.'));
+    }
+  }
+
+  // cart changed → the discount may change (percent, minimum order): check again
+  const cartKey = lines.map((l) => l.kind + l.id).join();
+  useEffect(() => {
+    if (coupon && lines.length) checkCoupon(coupon.code, true);
+    if (!lines.length) setCoupon(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cartKey]);
 
   /** Saves the order and posts it in Discord. Prices are calculated again on the server. */
   async function sendOrder() {
@@ -85,13 +121,22 @@ export default function CartDrawer({
     const r = await fetch('/api/store/order', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ items: lines.map(({ kind, id }) => ({ kind, id })), note }),
+      body: JSON.stringify({ items: lines.map(({ kind, id }) => ({ kind, id })), note, coupon: coupon?.code }),
     }).catch(() => null);
     const j = r ? await r.json().catch(() => ({})) : {};
     setBusy(false);
+    if (!r?.ok && j.coupon) {
+      // the coupon stopped working (used up, expired…): remove it and let the player decide
+      setCoupon(null);
+      setCouponOpen(true);
+      return setCouponError(j.error);
+    }
     if (!r?.ok) return setOrderError(j.error || (isAr ? 'حدث خطأ، حاول مرة أخرى.' : 'Something went wrong, please try again.'));
     setSent(j);
     setNote('');
+    setCoupon(null);
+    setCouponInput('');
+    setCouponOpen(false);
     cart.clear();
   }
 
@@ -187,6 +232,41 @@ export default function CartDrawer({
                     <span>{isAr ? 'وفّرت' : 'You save'}</span>
                     <span dir="ltr">−{money(saved, data.currency)}</span>
                   </div>
+                )}
+                {orders && (
+                  coupon ? (
+                    <div className="flex items-center justify-between rounded-xl border border-brand/25 bg-brand/[0.07] px-3 py-2 text-sm">
+                      <span className="flex items-center gap-2">
+                        <TicketPercent className="h-4 w-4 text-brand" />
+                        <b className="font-mono" dir="ltr">{coupon.code}</b>
+                        <button onClick={() => { setCoupon(null); setCouponError(null); }} className="text-white/40 hover:text-red-300" aria-label={isAr ? 'إزالة الكوبون' : 'Remove coupon'}><X className="h-3.5 w-3.5" /></button>
+                      </span>
+                      <span className="font-semibold text-brand" dir="ltr">−{money(coupon.discount, data.currency)}</span>
+                    </div>
+                  ) : couponOpen ? (
+                    <div>
+                      <form onSubmit={(e) => { e.preventDefault(); checkCoupon(couponInput); }} className="flex gap-2">
+                        <input
+                          autoFocus
+                          value={couponInput}
+                          onChange={(e) => setCouponInput(e.target.value.toUpperCase())}
+                          maxLength={32}
+                          dir="ltr"
+                          aria-label={isAr ? 'رمز الكوبون' : 'Coupon code'}
+                          placeholder={isAr ? 'رمز الكوبون' : 'Coupon code'}
+                          className="field mt-0 flex-1 py-2 font-mono text-sm uppercase"
+                        />
+                        <button type="submit" disabled={couponBusy || !couponInput.trim()} className="btn btn-outline shrink-0">
+                          {couponBusy ? <Loader2 className="h-4 w-4 animate-spin" /> : isAr ? 'تطبيق' : 'Apply'}
+                        </button>
+                      </form>
+                      {couponError && <p role="alert" className="mt-1.5 text-xs text-red-300">{couponError}</p>}
+                    </div>
+                  ) : (
+                    <button onClick={() => setCouponOpen(true)} className="flex items-center gap-1.5 text-sm text-brand hover:underline">
+                      <TicketPercent className="h-4 w-4" /> {isAr ? 'لديك كوبون خصم؟' : 'Have a coupon code?'}
+                    </button>
+                  )
                 )}
                 <div className="flex items-end justify-between">
                   <span className="text-white/70">{isAr ? 'المجموع' : 'Total'}</span>

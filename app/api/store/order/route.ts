@@ -4,6 +4,7 @@ import { authOptions } from '@/lib/auth';
 import { getStorefront } from '@/lib/server/store';
 import { channelUrl, createOrder, orderMessage, OrderError, type CartItem } from '@/lib/server/orders';
 import { notify } from '@/lib/server/notify';
+import { CouponError } from '@/lib/server/orderError';
 
 export const dynamic = 'force-dynamic';
 
@@ -37,6 +38,7 @@ export async function POST(req: Request) {
       avatar: typeof session?.user?.image === 'string' ? session.user.image : null,
       items,
       note: typeof body?.note === 'string' ? body.note : '',
+      coupon: typeof body?.coupon === 'string' ? body.coupon.slice(0, 40) : undefined,
       storefront,
     });
     const channel = channelUrl(order.channel_id);
@@ -45,7 +47,7 @@ export async function POST(req: Request) {
     return NextResponse.json({ orderNo: order.order_no, total: order.total, currency: order.currency, channel });
   } catch (e) {
     lastOrder.delete(discordId); // a failed order may be retried right away
-    if (e instanceof OrderError) return NextResponse.json({ error: e.message }, { status: e.status });
+    if (e instanceof OrderError) return NextResponse.json({ error: e.message, coupon: e instanceof CouponError }, { status: e.status });
     console.error('[orders]', (e as Error).message);
     return NextResponse.json({ error: 'Something went wrong, please try again. / حدث خطأ، حاول مرة أخرى.' }, { status: 500 });
   }
