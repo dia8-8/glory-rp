@@ -2,6 +2,7 @@ export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
 import { NextResponse } from 'next/server';
+import { DISCORD_LOOK } from '@/lib/site';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/auth';
 import { CITYHALL, type CityhallKey } from '@/lib/cityhall';
@@ -90,7 +91,7 @@ export async function POST(req: Request, { params }: { params: { job: string } }
         categoryKey === 'business'
           ? 'New Business Application'
           : 'New Complaint Submission',
-      color: categoryKey === 'business' ? 0x9b59b6 : 0xff5555,
+      color: DISCORD_LOOK.color,
       timestamp: new Date().toISOString(),
       fields: inlineFields.slice(0, 25),
       footer: { text: 'Glory RP | جلوري' },
@@ -99,11 +100,7 @@ export async function POST(req: Request, { params }: { params: { job: string } }
     embed.author = { name: trim(discordName, 256) };
     if (avatar && /^https?:\/\//i.test(avatar)) embed.author.icon_url = avatar;
 
-    const imgUrl =
-      categoryKey === 'business'
-        ? 'https://i.imgur.com/qnax1g2.png'
-        : 'https://i.imgur.com/qnax1g2.png';
-    if (/^https?:\/\//i.test(imgUrl)) embed.image = { url: imgUrl };
+    embed.image = { url: DISCORD_LOOK.banner };
 
     // --- Construct message body ---
     const contentParts = [`**Submitted by:** ${discordMention}`];
@@ -114,10 +111,7 @@ export async function POST(req: Request, { params }: { params: { job: string } }
         categoryKey === 'business'
           ? 'Cityhall | Business Applications'
           : 'Cityhall | Complaints',
-      avatar_url:
-        categoryKey === 'business'
-          ? 'https://i.imgur.com/sHnaTv4.png'
-          : 'https://i.imgur.com/sHnaTv4.png',
+      avatar_url: DISCORD_LOOK.avatar,
       embeds: [embed],
       content: contentParts.join(' '),
       allowed_mentions: { parse: ['users', 'roles'] },

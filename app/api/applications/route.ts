@@ -1,6 +1,7 @@
 export const runtime = 'nodejs';
 
 import { NextResponse } from 'next/server';
+import { DISCORD_LOOK } from '@/lib/site';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/auth';
 import { JOBS, type JobKey } from '@/lib/jobs';
@@ -53,7 +54,8 @@ export async function POST(req: Request, { params }: { params: { job: string } }
 
     const embed: any = {
       title: trim(`New ${job.titleEn} application`, 256),
-      color: 0x50f018,
+      color: DISCORD_LOOK.color,
+      image: { url: DISCORD_LOOK.banner },
       timestamp: new Date().toISOString(),
       fields,
       footer: { text: session.user?.email || session.user?.name || 'Applicant' },
@@ -66,7 +68,7 @@ export async function POST(req: Request, { params }: { params: { job: string } }
     const r = await fetch(webhook, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ content: null, embeds: [embed] }),
+      body: JSON.stringify({ content: null, avatar_url: DISCORD_LOOK.avatar, embeds: [embed] }),
     });
 
     if (!r.ok) {

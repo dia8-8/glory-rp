@@ -1,7 +1,7 @@
 // Store orders ("Send order" in the cart). Server only.
 // The order is priced here from the store's own data, saved, then posted in a Discord channel.
 import { db } from './db';
-import { SITE } from '@/lib/site';
+import { DISCORD_LOOK, SITE } from '@/lib/site';
 import { round, type LiveStorefront, type Period } from './store';
 import type { Message } from './messages';
 import { vipAdminRoleIds } from './discord';
@@ -123,6 +123,7 @@ export function orderPayload(o: OrderRow, inChannel = false) {
   const ping = roleId ? `<@&${roleId}> — ` : '';
   return {
     username: 'VIP Store',
+    avatar_url: DISCORD_LOOK.avatar,
     content: inChannel
       ? `${ping}<@${o.discord_id}>\nThanks for your order **#${o.order_no}**! Staff will reply here to arrange payment and delivery.\nشكرًا لطلبك رقم **${o.order_no}**! سترد الإدارة هنا لإكمال الدفع والتسليم.`
       : `${ping}New order **#${o.order_no}** from <@${o.discord_id}>`,
@@ -132,7 +133,8 @@ export function orderPayload(o: OrderRow, inChannel = false) {
       {
         title: `🛒 Order #${o.order_no}`,
         url: `${SITE.url}/admin/store`,
-        color: 0x50f018,
+        color: DISCORD_LOOK.color,
+        image: { url: DISCORD_LOOK.banner },
         timestamp: o.created_at,
         ...(o.avatar ? { author: { name: cut(o.discord_name, 256), icon_url: o.avatar } } : { author: { name: cut(o.discord_name, 256) } }),
         description: cut(lines.join('\n'), 4000),
@@ -176,7 +178,7 @@ async function openChannel(o: OrderRow): Promise<{ ok: true; channelId: string }
     return { ok: false, error: `Could not open the order channel: ${why}.` };
   }
   const channelId = String(ch.data.id);
-  const { username: _u, ...msg } = orderPayload(o, true);
+  const { username: _u, avatar_url: _a, ...msg } = orderPayload(o, true); // webhook-only fields
   const sent = await bot(`/channels/${channelId}/messages`, { method: 'POST', body: buttonsEnabled() ? { ...msg, components: orderButtons(o.id) } : msg });
   if (!sent.ok) console.error(`[orders] channel opened but message failed (${sent.status})`);
   return { ok: true, channelId };

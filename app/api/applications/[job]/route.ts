@@ -2,6 +2,7 @@ export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
 import { NextResponse } from 'next/server';
+import { DISCORD_LOOK } from '@/lib/site';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/auth';
 import { JOBS, type JobKey } from '@/lib/jobs';
@@ -86,7 +87,7 @@ export async function POST(req: Request, { params }: { params: { job: string } }
 
   const embed: any = {
     title: trim(`New ${job.titleEn} application`, 256),
-    color: 0x50f018,
+    color: DISCORD_LOOK.color,
     timestamp: new Date().toISOString(),
     fields,
     footer: { text: 'Glory RP | جلوري' },
@@ -94,8 +95,7 @@ export async function POST(req: Request, { params }: { params: { job: string } }
 
   embed.author = { name: trim(discordName, 256) };
   if (isHttpUrl(avatar)) embed.author.icon_url = avatar;
-  const imgUrl = `https://i.imgur.com/qnax1g2.png`;
-  if (isHttpUrl(imgUrl)) embed.image = { url: imgUrl };
+  embed.image = { url: DISCORD_LOOK.banner };
 
   // ------------- applicant mention setup -------------
   const roleId = (job as any).mentionRoleId ?? FALLBACK_ROLE_MAP[jobKey];
@@ -105,7 +105,7 @@ export async function POST(req: Request, { params }: { params: { job: string } }
 
   const body: any = {
     username: 'Jobs Applications',
-    avatar_url: `https://i.imgur.com/sHnaTv4.png`,
+    avatar_url: DISCORD_LOOK.avatar,
     embeds: [embed],
   };
 

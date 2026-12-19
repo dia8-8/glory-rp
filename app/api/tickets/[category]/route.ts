@@ -2,6 +2,7 @@ export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
 import { NextResponse } from 'next/server';
+import { DISCORD_LOOK } from '@/lib/site';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/auth';
 import { TICKETS, type TicketKey } from '@/lib/tickets';
@@ -49,16 +50,6 @@ export async function POST(req: Request, { params }: { params: { category: strin
     const avatar = typeof session.user?.image === 'string' ? session.user.image : undefined;
     const discordMention = discordId ? `<@${discordId}>` : discordName;
 
-    // ✅ Color per ticket type
-    const COLORS: Record<TicketKey, number> = {
-      server: 0x5865f2, // blurple
-      glitch: 0xffcc00, // yellow
-      vip: 0xe67e22,    // orange
-      player: 0xe74c3c, // red
-    };
-
-    const color = COLORS[categoryKey] ?? 0x9b59b6;
-
     // ✅ Safe trimming for Discord
     const FIELD_VALUE_LIMIT = 1024;
     const trim = (s: string, n: number) => (s.length > n ? s.slice(0, n) : s);
@@ -85,7 +76,7 @@ export async function POST(req: Request, { params }: { params: { category: strin
     // ✅ Build embed
     const embed: any = {
       title: category.titleEn,
-      color,
+      color: DISCORD_LOOK.color,
       timestamp: new Date().toISOString(),
       fields: embedFields,
       footer: { text: 'Glory RP | Tickets System' },
@@ -95,7 +86,7 @@ export async function POST(req: Request, { params }: { params: { category: strin
       embed.author = { name: discordName, icon_url: avatar };
     else embed.author = { name: discordName };
 
-    embed.thumbnail = { url: 'https://i.imgur.com/sHnaTv4.png' };
+    embed.thumbnail = { url: DISCORD_LOOK.logo };
 
     // ✅ Build message body
     const contentParts = [`**Submitted by:** ${discordMention}`];
@@ -103,7 +94,7 @@ export async function POST(req: Request, { params }: { params: { category: strin
 
     const body = {
       username: `Ticket | ${category.titleEn}`,
-      avatar_url: 'https://i.imgur.com/sHnaTv4.png',
+      avatar_url: DISCORD_LOOK.avatar,
       content: contentParts.join(' '),
       embeds: [embed],
       allowed_mentions: { parse: ['users', 'roles'] },

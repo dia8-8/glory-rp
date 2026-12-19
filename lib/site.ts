@@ -19,6 +19,17 @@ export const SITE = {
   fallbackFollowers: 450,
 };
 
+/** Look of every message the site posts in Discord. The pictures are served by the live site (public folder). */
+export const DISCORD_LOOK = {
+  color: 0x50f018,
+  /** round profile picture of the webhook */
+  avatar: `${SITE.url}/discord-avatar.png`,
+  /** wide picture under the message */
+  banner: `${SITE.url}/bg.png`,
+  /** small logo in the corner */
+  logo: `${SITE.url}/logo.png`,
+};
+
 /** fivem:// link that opens FiveM and joins the server, or '' if not configured */
 export function fivemConnectUrl() {
   if (SITE.fivemCfxCode) return `fivem://connect/cfx.re/join/${SITE.fivemCfxCode}`;

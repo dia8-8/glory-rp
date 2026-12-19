@@ -1,5 +1,6 @@
 // app/api/interview/route.ts
 import { NextResponse } from 'next/server';
+import { DISCORD_LOOK } from '@/lib/site';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/auth';
 import { protectAndRecord } from '@/lib/server/submissions';
@@ -118,10 +119,10 @@ export async function POST(req: Request) {
 
   const embed: any = {
     title: 'New Join Interview',
-    color: 0x50f018,
+    color: DISCORD_LOOK.color,
     timestamp: new Date().toISOString(),
     author: { name: trim(discordName, 256), ...(avatar ? { icon_url: avatar } : {}) },
-    image: { url: `https://i.imgur.com/qnax1g2.png` },
+    image: { url: DISCORD_LOOK.banner },
     fields,
     footer: { text: 'Glory RP | جلوري' },
   };
@@ -129,7 +130,7 @@ export async function POST(req: Request) {
   // Create Discord message payload
   const payload: any = {
     username: 'Interview Submissions',
-    avatar_url: `https://i.imgur.com/sHnaTv4.png`,
+    avatar_url: DISCORD_LOOK.avatar,
     embeds: [embed],
   };
 
