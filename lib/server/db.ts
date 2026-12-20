@@ -9,7 +9,8 @@ export type Submission = {
   kind: SubmissionKind;
   category: string;
   discord_id: string;
-  discord_name: string;
+  discord_name: string; // username
+  display_name?: string | null; // name shown on Discord
   avatar: string | null;
   answers: Record<string, unknown>;
   status: SubmissionStatus;

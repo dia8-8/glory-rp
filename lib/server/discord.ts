@@ -32,6 +32,19 @@ export async function getMemberName(discordId: string): Promise<string | null> {
   }
 }
 
+/** The name shown on someone's Discord profile (their username if they never set one). Works after they leave the server. */
+export async function getDisplayName(discordId: string): Promise<string | null> {
+  if (!process.env.DISCORD_BOT_TOKEN || !/^\d{5,25}$/.test(discordId)) return null;
+  try {
+    const r = await fetch(`${API}/users/${discordId}`, { headers: headers(), cache: 'no-store', signal: AbortSignal.timeout(3000) });
+    if (!r.ok) return null;
+    const u = await r.json();
+    return u.global_name || u.username || null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Staff = anyone with a role listed in DISCORD_STAFF_ROLE_IDS (comma separated),
  * falling back to DISCORD_INTERVIEW_REVIEW_ROLE_ID (the role pinged for interviews).

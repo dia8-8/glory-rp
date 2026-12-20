@@ -17,7 +17,8 @@ type Item = {
   kind: Kind;
   category: string;
   discord_id: string;
-  discord_name: string;
+  discord_name: string; // username
+  display_name?: string | null;
   avatar: string | null;
   answers: Record<string, unknown>;
   status: Status;
@@ -210,7 +211,7 @@ export default function AdminDashboard({
               type="search"
               value={q}
               onChange={(e) => setQ(e.target.value)}
-              placeholder={isAr ? 'اسم أو ID ديسكورد' : 'Name or Discord ID'}
+              placeholder={isAr ? 'الاسم أو اليوزر أو ID' : 'Name, username or ID'}
               className="field mt-0 w-56 py-2 ps-9 text-sm"
             />
           </div>
@@ -252,9 +253,10 @@ export default function AdminDashboard({
                     <AvatarImg src={it.avatar} />
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-2">
-                        <span className="truncate font-semibold">{it.discord_name}</span>
+                        <span dir="auto" className="truncate font-semibold">{it.display_name || it.discord_name}</span>
                         <span className="shrink-0 text-xs text-white/40">{timeAgo(it.created_at, isAr)}</span>
                       </div>
+                      <div className="truncate text-xs text-white/45"><bdi dir="ltr">@{it.discord_name}</bdi></div>
                       <div className="mt-0.5 truncate text-sm text-white/55">{tr(labels.categories[it.category], it.category)}</div>
                     </div>
                     <StatusBadge status={it.status} isAr={isAr} />
@@ -275,7 +277,7 @@ export default function AdminDashboard({
               isAr={isAr}
               templates={jobs ? templates : null}
               onUpdated={(u) => {
-                setItems((xs) => xs.map((x) => (x.id === u.id ? u : x)));
+                setItems((xs) => xs.map((x) => (x.id === u.id ? { ...x, ...u, display_name: u.display_name || x.display_name } : x)));
                 setPending((p) => p + (u.status === 'pending' ? 1 : 0) - (selected.status === 'pending' ? 1 : 0));
               }}
             />
@@ -365,7 +367,15 @@ function Detail({
       <div className="flex items-start gap-4">
         <AvatarImg src={item.avatar} size="h-14 w-14" />
         <div className="min-w-0 flex-1">
-          <h2 className="truncate text-xl font-bold">{item.discord_name}</h2>
+          <h2 className="flex text-xl font-bold"><span dir="auto" className="truncate">{item.display_name || item.discord_name}</span></h2>
+          <button
+            onClick={() => navigator.clipboard?.writeText(item.discord_name)}
+            className="flex max-w-full items-center gap-1 text-sm text-white/65 hover:text-white"
+            title={isAr ? 'نسخ اسم المستخدم' : 'Copy username'}
+            dir="ltr"
+          >
+            <span className="truncate">@{item.discord_name}</span> <Copy className="h-3 w-3 shrink-0" />
+          </button>
           <button
             onClick={() => navigator.clipboard?.writeText(item.discord_id)}
             className="mt-0.5 inline-flex items-center gap-1 text-xs text-white/45 hover:text-white"

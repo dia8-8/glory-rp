@@ -2,6 +2,8 @@
 import { NextResponse } from 'next/server';
 import type { Session } from 'next-auth';
 import { db, TABLE, type SubmissionKind } from './db';
+import { getDisplayName } from './discord';
+import { noDisplayColumn } from './displayNames';
 import { notify } from './notify';
 import { receivedMessage } from './messages';
 
@@ -108,20 +110,19 @@ export async function recordSubmission(input: {
 
   const client = db();
   if (!client) return null;
-  const { data, error } = await client
-    .from(TABLE)
-    .insert({
-      kind: input.kind,
-      category: input.category,
-      discord_id: input.discordId,
-      discord_name: input.discordName,
-      avatar: input.avatar ?? null,
-      answers: input.answers,
-    })
-    .select('id')
-    .single();
-  if (error) {
-    console.error('[submissions] insert failed:', error.message);
+  const row = {
+    kind: input.kind,
+    category: input.category,
+    discord_id: input.discordId,
+    discord_name: input.discordName,
+    avatar: input.avatar ?? null,
+    answers: input.answers,
+  };
+  const insert = (values: object) => client.from(TABLE).insert(values).select('id').single();
+  let { data, error } = await insert({ ...row, display_name: await getDisplayName(input.discordId) });
+  if (noDisplayColumn(error)) ({ data, error } = await insert(row)); // 008 SQL not run yet
+  if (error || !data) {
+    console.error('[submissions] insert failed:', error?.message);
     return null;
   }
   await notify(input.discordId, receivedMessage(input.kind, input.category));
