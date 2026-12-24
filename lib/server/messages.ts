@@ -10,7 +10,7 @@ type Bi = { en: string; ar: string };
 export type Message = { icon: string; title: Bi; body: Bi; link: string };
 
 function categoryName(kind: SubmissionKind, category: string): Bi {
-  if (kind === 'interview') return { en: 'join interview', ar: 'مقابلة الانضمام' };
+  if (kind === 'interview') return { en: 'interview application', ar: 'طلب مقابلة' };
   const src = (kind === 'job' ? JOBS : kind === 'ticket' ? TICKETS : CITYHALL) as Record<string, any>;
   const c = src[category];
   return { en: c?.titleEn ?? category, ar: c?.titleAr ?? category };
@@ -25,8 +25,8 @@ export function decisionMessage(sub: Pick<Submission, 'kind' | 'category'>, stat
     if (status === 'accepted')
       return {
         icon: '✅',
-        title: { en: 'Your join interview was accepted!', ar: 'تم قبول مقابلة الانضمام!' },
-        body: { en: 'Welcome to the city.', ar: 'مرحبًا بك في جلوري.' },
+        title: { en: 'Your interview application was accepted!', ar: 'تم قبول طلب مقابلة الانضمام!' },
+        body: { en: 'Wait for more info in the discord about the voice interview.', ar: 'يرجى انتظار المزيد من التفاصيل على الديسكورد بخصوص المقابلة الصوتية.' },
         link,
       };
     if (status === 'under18')
@@ -39,8 +39,8 @@ export function decisionMessage(sub: Pick<Submission, 'kind' | 'category'>, stat
     if (status === 'rejected')
       return {
         icon: '❌',
-        title: { en: 'Your join interview was not accepted', ar: 'لم يتم قبول مقابلة الانضمام' },
-        body: { en: 'You can apply again in 24 hours.', ar: 'يمكنك التقديم مجددًا بعد 24 ساعة.' },
+        title: { en: 'Your interview application was not accepted', ar: 'لم يتم قبول طلب مقابلة الانضمام' },
+        body: { en: 'You can try to apply again.', ar:'يمكنك التقديم مجددًا.' },
         link,
       };
   }

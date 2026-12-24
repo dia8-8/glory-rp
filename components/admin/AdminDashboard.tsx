@@ -512,8 +512,8 @@ function Detail({
         {item.kind === 'interview' && (
           <p className="mt-3 text-xs text-white/40">
             {isAr
-              ? 'قبول: يعطي رتبة Whitelist ويزيل رتبة الضيف. أقل من 18: يعطي رتبة Under 18 ويزيل رتبة الضيف. رفض: بدون تغيير رتب، ويمكنه التقديم لاحقًا.'
-              : 'Accept: adds Whitelist, removes Guest. Under 18: adds Under 18, removes Guest. Reject: no role change — they can apply again later.'}
+              ? 'قبول: يعطي رتبة Interview ويزيل رتبة الضيف. أقل من 18: يعطي رتبة Under 18 ويزيل رتبة الضيف. رفض: بدون تغيير رتب، ويمكنه التقديم لاحقًا.'
+              : 'Accept: adds Interview, removes Guest. Under 18: adds Under 18, removes Guest. Reject: no role change — they can apply again later.'}
           </p>
         )}
         {msg && <p className={clsx('mt-3 text-sm', msg.ok ? 'text-brand' : 'text-amber-300')}>{msg.text}</p>}
