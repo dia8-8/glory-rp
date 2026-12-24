@@ -15,7 +15,8 @@ export const metadata = { title: 'Department applications', robots: { index: fal
 export default async function JobsAdminPage() {
   const isAr = getLang() === 'ar';
   const session = await getServerSession(authOptions);
-  const keys = departmentsFor(await getAccess(session?.user?.id));
+  const access = await getAccess(session?.user?.id);
+  const keys = departmentsFor(access);
 
   if (!keys.length) {
     return (
@@ -32,5 +33,5 @@ export default async function JobsAdminPage() {
   }
 
   const departments = keys.map((k) => ({ key: k, en: (JOBS as any)[k]?.titleEn ?? k, ar: (JOBS as any)[k]?.titleAr ?? k }));
-  return <AdminDashboard mode="jobs" departments={departments} labels={buildLabels()} configured={!!db()} />;
+  return <AdminDashboard mode="jobs" isAdmin={access.admin} departments={departments} labels={buildLabels()} configured={!!db()} />;
 }

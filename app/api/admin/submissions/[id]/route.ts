@@ -6,6 +6,8 @@ import { getAccess, departmentsFor, addRole, removeRole, sendDM } from '@/lib/se
 import { decisionMessage, dmText } from '@/lib/server/messages';
 import { notify } from '@/lib/server/notify';
 import { getDeptMessages, renderMessage, MAX_MESSAGE } from '@/lib/server/deptMessages';
+import { getInterviewMessages, DEFAULT_INTERVIEW_MESSAGES } from '@/lib/server/interviewMessages';
+import { requireAdmin } from '@/lib/server/guard';
 
 export const dynamic = 'force-dynamic';
 
@@ -64,15 +66,20 @@ export async function PATCH(req: Request, { params }: { params: { id: string } }
     const removed = guestId ? await removeRole(sub.discord_id, guestId) : false;
     result.roles = added && removed;
   }
-  // Department (job) applications: the DM is the department's own message — typed by the chief for
-  // this decision, or the department's saved accept/refuse message. No Discord roles are changed.
-  if (sub.kind === 'job' && (status === 'accepted' || status === 'rejected')) {
+  // Interviews and department (job) applications: the DM is a custom message — typed for this
+  // decision, or the saved one (Admin → messages). Job decisions change no Discord roles.
+  const key = status === 'accepted' ? 'accept' : status === 'rejected' ? 'reject' : status === 'under18' && sub.kind === 'interview' ? 'under18' : null;
+  if (key && (sub.kind === 'interview' || sub.kind === 'job')) {
     const typed = typeof body.message === 'string' ? body.message.trim().slice(0, MAX_MESSAGE) : '';
-    const saved = (await getDeptMessages([sub.category]))[sub.category];
-    const text = renderMessage(typed || (status === 'accepted' ? saved.accept : saved.reject), { name: sub.discord_name, department: sub.category });
+    const messages: Record<string, string> =
+      sub.kind === 'interview' ? await getInterviewMessages() : (await getDeptMessages([sub.category]))[sub.category];
+    const template = typed || messages[key];
+    const text = renderMessage(template, { name: sub.display_name || sub.discord_name, department: sub.category });
+    // The site notification already has a standard title and text, so only add the message when it's a custom one
+    const standard = sub.kind === 'interview' && text === DEFAULT_INTERVIEW_MESSAGES[key];
     await client.from(TABLE).update({ note: text }).eq('id', params.id); // keep what was sent, for the "previous message" view
     const [, dm] = await Promise.all([
-      notify(sub.discord_id, decisionMessage(sub, status), text),
+      notify(sub.discord_id, decisionMessage(sub, status), standard ? null : text),
       sendDm ? sendDM(sub.discord_id, text) : Promise.resolve(null),
     ]);
     result.dm = dm;
@@ -90,4 +97,16 @@ export async function PATCH(req: Request, { params }: { params: { id: string } }
   }
 
   return NextResponse.json({ item: updated, ...result });
+}
+
+/** DELETE — admins only. Permanently removes an interview or job application (Discord roles and messages are not touched). */
+export async function DELETE(_req: Request, { params }: { params: { id: string } }) {
+  const g = await requireAdmin();
+  if (g.error) return g.error;
+  if (!/^[0-9a-f-]{36}$/i.test(params.id)) return NextResponse.json({ error: 'Not found' }, { status: 404 });
+  const { data, error } = await g.client.from(TABLE).delete().eq('id', params.id).in('kind', ['interview', 'job']).select('id, kind, category, discord_id');
+  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+  if (!data?.length) return NextResponse.json({ error: 'Not found' }, { status: 404 });
+  console.log('[submissions] deleted by', g.who, JSON.stringify(data[0]));
+  return NextResponse.json({ ok: true });
 }

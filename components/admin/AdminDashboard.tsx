@@ -1,8 +1,8 @@
 'use client';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import clsx from 'clsx';
 import {
-  Check, X, Archive, RotateCcw, Baby, Search, RefreshCw, Inbox, ExternalLink, Database, Copy, ShieldCheck, MessageSquare, Save,
+  Check, X, Archive, RotateCcw, Baby, Search, RefreshCw, Inbox, ExternalLink, Database, Copy, ShieldCheck, MessageSquare, Save, Trash2,
 } from 'lucide-react';
 import { useLang } from '@/lib/providers';
 import { timeAgo } from '@/lib/timeAgo';
@@ -59,25 +59,30 @@ export default function AdminDashboard({
   configured,
   mode = 'staff',
   departments = [],
+  isAdmin = false,
 }: {
   labels: Labels;
   configured: boolean;
   mode?: 'staff' | 'jobs';
   departments?: { key: string; en: string; ar: string }[];
+  /** Web admins can delete applications and edit the saved interview messages. */
+  isAdmin?: boolean;
 }) {
   const jobs = mode === 'jobs';
   const [department, setDepartment] = useState('all');
   const [templates, setTemplates] = useState<Templates | null>(null);
   const [editingTemplates, setEditingTemplates] = useState(false);
 
-  // Department view: load each department's accept/refuse messages
+  const messagesUrl = jobs ? '/api/admin/jobs/messages' : '/api/admin/interview/messages';
+
+  // Saved decision messages: one set per department, or the interview ones
   useEffect(() => {
-    if (!jobs || !configured) return;
-    fetch('/api/admin/jobs/messages')
+    if (!configured) return;
+    fetch(messagesUrl)
       .then((r) => (r.ok ? r.json() : null))
       .then((j) => j && setTemplates(j))
       .catch(() => {});
-  }, [jobs, configured]);
+  }, [messagesUrl, configured]);
   const { lang } = useLang();
   const isAr = lang === 'ar';
   const tr = (b?: Bi, fallback = '') => (b ? (isAr ? b.ar : b.en) : fallback);
@@ -91,8 +96,25 @@ export default function AdminDashboard({
   const [error, setError] = useState<string | null>(configured ? null : 'not-configured');
   const [selectedId, setSelectedId] = useState<string | null>(null);
 
+  // Names and pictures as they are on Discord now (saved picture links break when a player changes theirs)
+  const loadNo = useRef(0);
+  const refreshProfiles = useCallback(async (rows: Item[], no: number) => {
+    const ids = Array.from(new Set(rows.map((r) => r.discord_id)));
+    for (let i = 0; i < ids.length; i += 20) {
+      const r = await fetch('/api/admin/submissions/profiles', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ids: ids.slice(i, i + 20) }),
+      }).catch(() => null);
+      const profiles = r?.ok ? (await r.json().catch(() => ({}))).profiles : null;
+      if (no !== loadNo.current || !profiles || !Object.keys(profiles).length) return;
+      setItems((xs) => xs.map((x) => (profiles[x.discord_id] ? { ...x, ...profiles[x.discord_id] } : x)));
+    }
+  }, []);
+
   const load = useCallback(async () => {
     if (!configured) return;
+    const no = ++loadNo.current;
     setLoading(true);
     const params = new URLSearchParams();
     if (status !== 'all') params.set('status', status);
@@ -103,14 +125,16 @@ export default function AdminDashboard({
     if (q.trim()) params.set('q', q.trim());
     const r = await fetch(`/api/admin/submissions?${params}`).catch(() => null);
     const j = r ? await r.json().catch(() => ({})) : { error: 'network' };
+    if (no !== loadNo.current) return; // a newer search or filter is already loading
     if (!r || !r.ok) setError(j.error || 'error');
     else {
       setError(null);
       setItems(j.items ?? []);
       setPending(j.pending ?? 0);
+      refreshProfiles(j.items ?? [], no);
     }
     setLoading(false);
-  }, [configured, status, kind, q, jobs, department]);
+  }, [configured, status, kind, q, jobs, department, refreshProfiles]);
 
   useEffect(() => {
     const t = setTimeout(load, q ? 300 : 0);
@@ -140,9 +164,9 @@ export default function AdminDashboard({
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
-          {jobs && templates && (
+          {(jobs || isAdmin) && templates && (
             <button onClick={() => setEditingTemplates((v) => !v)} className={clsx('btn', editingTemplates ? 'btn-primary' : 'btn-ghost')}>
-              <MessageSquare className="h-4 w-4" /> {isAr ? 'رسائل القبول والرفض' : 'Accept / refuse messages'}
+              <MessageSquare className="h-4 w-4" /> {jobs ? (isAr ? 'رسائل القبول والرفض' : 'Accept / refuse messages') : isAr ? 'رسائل المقابلات' : 'Interview messages'}
             </button>
           )}
           <button onClick={load} className="btn btn-ghost" disabled={loading}>
@@ -151,8 +175,14 @@ export default function AdminDashboard({
         </div>
       </div>
 
-      {jobs && templates && editingTemplates && (
-        <TemplateEditor templates={templates} departments={departments} isAr={isAr} onSaved={setTemplates} />
+      {(jobs || isAdmin) && templates && editingTemplates && (
+        <TemplateEditor
+          templates={templates}
+          departments={jobs ? departments : INTERVIEW}
+          url={messagesUrl}
+          isAr={isAr}
+          onSaved={setTemplates}
+        />
       )}
 
       {/* Filters */}
@@ -275,7 +305,13 @@ export default function AdminDashboard({
               item={selected}
               labels={labels}
               isAr={isAr}
-              templates={jobs ? templates : null}
+              templates={templates}
+              canDelete={isAdmin && (selected.kind === 'interview' || selected.kind === 'job')}
+              onDeleted={() => {
+                setItems((xs) => xs.filter((x) => x.id !== selected.id));
+                if (selected.status === 'pending') setPending((p) => Math.max(0, p - 1));
+                setSelectedId(null);
+              }}
               onUpdated={(u) => {
                 setItems((xs) => xs.map((x) => (x.id === u.id ? { ...x, ...u, display_name: u.display_name || x.display_name } : x)));
                 setPending((p) => p + (u.status === 'pending' ? 1 : 0) - (selected.status === 'pending' ? 1 : 0));
@@ -293,8 +329,10 @@ export default function AdminDashboard({
 }
 
 function AvatarImg({ src, size = 'h-10 w-10' }: { src: string | null; size?: string }) {
+  const [broken, setBroken] = useState<string | null>(null);
+  const ok = !!src && broken !== src; // show the logo while an old picture link is being replaced
   // eslint-disable-next-line @next/next/no-img-element
-  return <img src={src || '/logo.png'} alt="" className={clsx(size, 'shrink-0 rounded-xl bg-ink object-cover', !src && 'object-contain p-1.5')} />;
+  return <img src={ok ? src! : '/logo.png'} alt="" onError={() => ok && setBroken(src)} className={clsx(size, 'shrink-0 rounded-xl bg-ink', ok ? 'object-cover' : 'object-contain p-1.5')} />;
 }
 
 function StatusBadge({ status, isAr }: { status: Status; isAr: boolean }) {
@@ -306,36 +344,61 @@ function StatusBadge({ status, isAr }: { status: Status; isAr: boolean }) {
   );
 }
 
-type Templates = Record<string, { accept: string; reject: string }>;
+type Templates = Record<string, { accept: string; reject: string; under18?: string }>;
+type Decision = 'accepted' | 'rejected' | 'under18';
+const INTERVIEW = [{ key: 'interview', en: 'Interviews', ar: 'المقابلات' }];
+const DECISION_STYLE: Record<Decision, { box: string; btn: string }> = {
+  accepted: { box: 'border-brand/40 bg-brand/[0.05]', btn: 'btn btn-primary' },
+  rejected: { box: 'border-red-400/40 bg-red-400/[0.05]', btn: 'btn border border-red-400/40 bg-red-400/10 text-red-300 hover:bg-red-400/20' },
+  under18: { box: 'border-orange-400/40 bg-orange-400/[0.05]', btn: 'btn border border-orange-400/40 bg-orange-400/10 text-orange-300 hover:bg-orange-400/20' },
+};
 
 function Detail({
-  item, labels, isAr, onUpdated, templates,
-}: { item: Item; labels: Labels; isAr: boolean; onUpdated: (i: Item) => void; templates?: Templates | null }) {
-  // Department applications: Accept/Reject open a message box with the department's message
-  const jobFlow = item.kind === 'job' && !!templates;
-  const [composing, setComposing] = useState<'accepted' | 'rejected' | null>(null);
+  item, labels, isAr, onUpdated, templates, canDelete, onDeleted,
+}: {
+  item: Item; labels: Labels; isAr: boolean; onUpdated: (i: Item) => void; templates?: Templates | null; canDelete: boolean; onDeleted: () => void;
+}) {
+  // Interviews and job applications: a decision first opens a message box with the saved message
+  const messageFlow = (item.kind === 'job' || item.kind === 'interview') && !!templates?.[item.category];
+  const [composing, setComposing] = useState<Decision | null>(null);
   const [message, setMessage] = useState('');
   const fill = (t: string) =>
-    t.replaceAll('{name}', item.discord_name)
+    t.replaceAll('{name}', item.display_name || item.discord_name)
       .replaceAll('{department_ar}', labels.categories[item.category]?.ar ?? item.category)
       .replaceAll('{department}', labels.categories[item.category]?.en ?? item.category);
-  function compose(status: 'accepted' | 'rejected') {
+  function compose(status: Decision) {
     const t = templates?.[item.category];
-    setMessage(fill(status === 'accepted' ? t?.accept ?? '' : t?.reject ?? ''));
+    setMessage(fill((status === 'accepted' ? t?.accept : status === 'rejected' ? t?.reject : t?.under18) ?? ''));
     setComposing(status);
     setMsg(null);
   }
   // Always starts empty so an old note is never re-sent with a new decision
   const [note, setNote] = useState('');
   const [notify, setNotify] = useState(true);
-  const [busy, setBusy] = useState<Status | null>(null);
+  const [acting, setBusy] = useState<Status | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const busy = acting ?? (deleting ? 'deleting' : null);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const isDecision = item.kind === 'interview' || item.kind === 'job';
   const tr = (b?: Bi, f = '') => (b ? (isAr ? b.ar : b.en) : f);
 
+  async function remove() {
+    const who = `${item.display_name || item.discord_name} (@${item.discord_name})`;
+    if (!confirm(isAr
+      ? `حذف طلب ${who} نهائيًا؟ لا يمكن التراجع. لن تتغير رتب الديسكورد.`
+      : `Permanently delete the application from ${who}? This can’t be undone. Discord roles don’t change.`)) return;
+    setDeleting(true);
+    setMsg(null);
+    const r = await fetch(`/api/admin/submissions/${item.id}`, { method: 'DELETE' }).catch(() => null);
+    if (r?.ok) return onDeleted();
+    const j = r ? await r.json().catch(() => ({})) : {};
+    setDeleting(false);
+    setMsg({ ok: false, text: j.error || 'Error' });
+  }
+
   async function act(status: Status) {
     if (
-      status === 'under18' &&
+      status === 'under18' && !composing &&
       !confirm(isAr ? 'سيحصل اللاعب على رتبة أقل من 18 وتُزال رتبة الضيف، ولن يستطيع التقديم مجددًا. متابعة؟' : 'The player gets the Under 18 role, loses the Guest role and can’t apply again. Continue?')
     ) return;
     setBusy(status);
@@ -343,7 +406,7 @@ function Detail({
     const r = await fetch(`/api/admin/submissions/${item.id}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ status, note, notify, ...(jobFlow && composing ? { message } : {}) }),
+      body: JSON.stringify({ status, note, notify, ...(messageFlow && composing ? { message } : {}) }),
     }).catch(() => null);
     const j = r ? await r.json().catch(() => ({})) : {};
     setBusy(null);
@@ -416,25 +479,33 @@ function Detail({
           {isAr ? 'آخر مراجعة: ' : 'Last reviewed by '}
           <span className="text-white/70">{item.reviewed_by}</span>
           {item.note && (
-            <p className="mt-1.5 text-white/60">
-              {item.kind === 'job' ? (isAr ? 'الرسالة المرسلة: ' : 'Message sent: ') : isAr ? 'الملاحظة السابقة: ' : 'Previous note: '}“{item.note}”
+            <p className="mt-1.5 whitespace-pre-wrap break-words text-white/60">
+              {isDecision ? (isAr ? 'الرسالة المرسلة: ' : 'Message sent: ') : isAr ? 'الملاحظة السابقة: ' : 'Previous note: '}“{item.note}”
             </p>
           )}
         </div>
       )}
 
       <div className="mt-5 border-t border-white/[0.06] pt-5">
-        {jobFlow ? (
+        {messageFlow ? (
           composing && (
-            <div className={clsx('mb-4 rounded-xl border p-3', composing === 'accepted' ? 'border-brand/40 bg-brand/[0.05]' : 'border-red-400/40 bg-red-400/[0.05]')}>
+            <div className={clsx('mb-4 rounded-xl border p-3', DECISION_STYLE[composing].box)}>
               <label className="text-sm font-semibold" htmlFor="dm">
                 {composing === 'accepted'
                   ? isAr ? 'رسالة القبول (تُرسل للاعب في الخاص)' : 'Acceptance message (sent to the player by DM)'
-                  : isAr ? 'رسالة الرفض (تُرسل للاعب في الخاص)' : 'Refusal message (sent to the player by DM)'}
+                  : composing === 'rejected'
+                    ? isAr ? 'رسالة الرفض (تُرسل للاعب في الخاص)' : 'Refusal message (sent to the player by DM)'
+                    : isAr ? 'رسالة أقل من 18 (تُرسل للاعب في الخاص)' : 'Under 18 message (sent to the player by DM)'}
               </label>
               <textarea id="dm" rows={6} value={message} onChange={(e) => setMessage(e.target.value)} className="field text-sm" maxLength={1500} />
               <div className="mt-1 flex justify-between text-[11px] text-white/40">
-                <span>{isAr ? 'لن تتغير أي رتب.' : 'No roles are added or removed.'}</span>
+                <span>
+                  {composing === 'under18'
+                    ? isAr ? 'سيحصل على رتبة أقل من 18 ولن يستطيع التقديم مجددًا.' : 'Gets the Under 18 role and can’t apply again.'
+                    : item.kind === 'interview' && composing === 'accepted'
+                      ? isAr ? 'سيحصل على رتبة Interview وتُزال رتبة الضيف.' : 'Gets the Interview role, loses Guest.'
+                      : isAr ? 'لن تتغير أي رتب.' : 'No roles are added or removed.'}
+                </span>
                 <span dir="ltr">{message.length}/1500</span>
               </div>
             </div>
@@ -453,21 +524,23 @@ function Detail({
         </label>
 
         <div className="mt-4 flex flex-wrap gap-2">
-          {jobFlow && composing ? (
+          {messageFlow && composing ? (
             <>
               <button
                 onClick={() => act(composing)}
                 disabled={!!busy || !message.trim()}
-                className={composing === 'accepted' ? 'btn btn-primary' : 'btn border border-red-400/40 bg-red-400/10 text-red-300 hover:bg-red-400/20'}
+                className={DECISION_STYLE[composing].btn}
               >
-                {composing === 'accepted' ? <Check className="h-4 w-4" /> : <X className="h-4 w-4" />}
+                {composing === 'accepted' ? <Check className="h-4 w-4" /> : composing === 'rejected' ? <X className="h-4 w-4" /> : <Baby className="h-4 w-4" />}
                 {busy ? '…' : composing === 'accepted'
                   ? notify ? (isAr ? 'إرسال وقبول' : 'Send & accept') : isAr ? 'قبول' : 'Accept'
-                  : notify ? (isAr ? 'إرسال ورفض' : 'Send & refuse') : isAr ? 'رفض' : 'Refuse'}
+                  : composing === 'rejected'
+                    ? notify ? (isAr ? 'إرسال ورفض' : 'Send & refuse') : isAr ? 'رفض' : 'Refuse'
+                    : notify ? (isAr ? 'إرسال وتحديد أقل من 18' : 'Send & mark under 18') : isAr ? 'أقل من 18' : 'Mark under 18'}
               </button>
               <button onClick={() => setComposing(null)} disabled={!!busy} className="btn btn-ghost">{isAr ? 'إلغاء' : 'Cancel'}</button>
             </>
-          ) : jobFlow ? (
+          ) : messageFlow ? (
             <>
               <button onClick={() => compose('accepted')} disabled={!!busy} className="btn btn-primary">
                 <Check className="h-4 w-4" /> {isAr ? 'قبول' : 'Accept'}
@@ -475,6 +548,11 @@ function Detail({
               <button onClick={() => compose('rejected')} disabled={!!busy} className="btn border border-red-400/40 bg-red-400/10 text-red-300 hover:bg-red-400/20">
                 <X className="h-4 w-4" /> {isAr ? 'رفض' : 'Refuse'}
               </button>
+              {item.kind === 'interview' && (
+                <button onClick={() => compose('under18')} disabled={!!busy} className={DECISION_STYLE.under18.btn}>
+                  <Baby className="h-4 w-4" /> {isAr ? 'أقل من 18' : 'Under 18'}
+                </button>
+              )}
             </>
           ) : isDecision ? (
             <>
@@ -506,6 +584,11 @@ function Detail({
           {item.status !== 'pending' && !composing && (
             <button onClick={() => act('pending')} disabled={!!busy} className="btn btn-ghost">
               <RotateCcw className="h-4 w-4" /> {isAr ? 'إعادة فتح' : 'Reopen'}
+            </button>
+          )}
+          {canDelete && !composing && (
+            <button onClick={remove} disabled={!!busy} className="btn btn-ghost ms-auto text-red-300 hover:text-red-200">
+              <Trash2 className="h-4 w-4" /> {deleting ? '…' : isAr ? 'حذف' : 'Delete'}
             </button>
           )}
         </div>
@@ -549,11 +632,12 @@ function SetupNotice({ reason, isAr }: { reason: string; isAr: boolean }) {
   );
 }
 
-/** Each department's saved accept / refuse messages (edited by its chief or an admin). */
+/** Saved decision messages: per department (its chief or an admin), or for interviews (admins, with an under-18 message). */
 function TemplateEditor({
-  templates, departments, isAr, onSaved,
+  templates, departments, url, isAr, onSaved,
 }: {
   templates: Templates;
+  url: string;
   departments: { key: string; en: string; ar: string }[];
   isAr: boolean;
   onSaved: (t: Templates) => void;
@@ -561,22 +645,25 @@ function TemplateEditor({
   const [dept, setDept] = useState(departments[0]?.key ?? '');
   const [accept, setAccept] = useState(templates[dept]?.accept ?? '');
   const [reject, setReject] = useState(templates[dept]?.reject ?? '');
+  const [under18, setUnder18] = useState(templates[dept]?.under18 ?? '');
+  const interview = templates[dept]?.under18 !== undefined;
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
   useEffect(() => {
     setAccept(templates[dept]?.accept ?? '');
     setReject(templates[dept]?.reject ?? '');
+    setUnder18(templates[dept]?.under18 ?? '');
     setMsg(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [dept]);
 
   async function save() {
     setBusy(true);
-    const r = await fetch('/api/admin/jobs/messages', {
+    const r = await fetch(url, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ department: dept, accept, reject }),
+      body: JSON.stringify(interview ? { accept, reject, under18 } : { department: dept, accept, reject }),
     }).catch(() => null);
     const j = r ? await r.json().catch(() => ({})) : {};
     setBusy(false);
@@ -595,7 +682,9 @@ function TemplateEditor({
   return (
     <div className="card mb-6 space-y-4 border-brand/30 p-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h2 className="font-bold">{isAr ? 'رسائل القبول والرفض' : 'Accept / refuse messages'}</h2>
+        <h2 className="font-bold">
+          {interview ? (isAr ? 'رسائل المقابلات' : 'Interview messages') : isAr ? 'رسائل القبول والرفض' : 'Accept / refuse messages'}
+        </h2>
         {departments.length > 1 && (
           <select value={dept} onChange={(e) => setDept(e.target.value)} className="field mt-0 w-auto py-1.5 text-sm">
             {departments.map((d) => <option key={d.key} value={d.key}>{isAr ? d.ar : d.en}</option>)}
@@ -604,16 +693,18 @@ function TemplateEditor({
       </div>
       <p className="text-xs text-white/50">
         {isAr
-          ? 'تُرسل هذه الرسالة للاعب في الخاص عند القبول أو الرفض (ويمكن تعديلها قبل الإرسال). يمكنك استخدام: '
-          : 'Sent to the player by DM when you accept or refuse (you can still edit it before sending). You can use: '}
-        <code className="text-brand">{'{name}'}</code> <code className="text-brand">{'{department}'}</code> <code className="text-brand">{'{department_ar}'}</code>
+          ? 'تُرسل هذه الرسالة للاعب في الخاص عند اتخاذ القرار (ويمكن تعديلها قبل الإرسال). يمكنك استخدام: '
+          : 'Sent to the player by DM when a decision is made (you can still edit it before sending). You can use: '}
+        <code className="text-brand">{'{name}'}</code>{' '}
+        {!interview && <><code className="text-brand">{'{department}'}</code> <code className="text-brand">{'{department_ar}'}</code></>}
       </p>
-      <div className="grid gap-4 lg:grid-cols-2">
+      <div className={clsx('grid gap-4', interview ? 'lg:grid-cols-3' : 'lg:grid-cols-2')}>
         {box(isAr ? 'عند القبول' : 'When accepted', accept, setAccept, 'text-brand')}
         {box(isAr ? 'عند الرفض' : 'When refused', reject, setReject, 'text-red-300')}
+        {interview && box(isAr ? 'أقل من 18' : 'Under 18', under18, setUnder18, 'text-orange-300')}
       </div>
       <div className="flex flex-wrap items-center gap-3">
-        <button onClick={save} disabled={busy || !accept.trim() || !reject.trim()} className="btn btn-primary">
+        <button onClick={save} disabled={busy || !accept.trim() || !reject.trim() || (interview && !under18.trim())} className="btn btn-primary">
           <Save className="h-4 w-4" /> {busy ? '…' : isAr ? 'حفظ' : 'Save'}
         </button>
         {msg && <span className={clsx('text-sm', msg.ok ? 'text-brand' : 'text-red-300')}>{msg.text}</span>}

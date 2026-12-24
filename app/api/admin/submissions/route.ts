@@ -3,7 +3,7 @@ import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/auth';
 import { db, TABLE } from '@/lib/server/db';
 import { getAccess, departmentsFor } from '@/lib/server/discord';
-import { fillDisplayNames, noDisplayColumn } from '@/lib/server/displayNames';
+import { noDisplayColumn } from '@/lib/server/profiles';
 
 export const dynamic = 'force-dynamic';
 
@@ -66,5 +66,5 @@ export async function GET(req: Request) {
     const missing = /relation .* does not exist|Could not find the table/i.test(error.message);
     return NextResponse.json({ error: missing ? 'table-missing' : error.message }, { status: missing ? 503 : 500 });
   }
-  return NextResponse.json({ items: await fillDisplayNames(client, data ?? []), pending: counts.count ?? 0 });
+  return NextResponse.json({ items: data ?? [], pending: counts.count ?? 0 });
 }

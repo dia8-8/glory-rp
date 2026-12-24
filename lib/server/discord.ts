@@ -32,14 +32,21 @@ export async function getMemberName(discordId: string): Promise<string | null> {
   }
 }
 
-/** The name shown on someone's Discord profile (their username if they never set one). Works after they leave the server. */
-export async function getDisplayName(discordId: string): Promise<string | null> {
+export type Profile = { discord_name: string; display_name: string; avatar: string | null };
+
+/** Someone's current username, display name and picture. Works after they leave the server. Null if Discord didn't answer. */
+export async function getProfile(discordId: string): Promise<Profile | null> {
   if (!process.env.DISCORD_BOT_TOKEN || !/^\d{5,25}$/.test(discordId)) return null;
   try {
     const r = await fetch(`${API}/users/${discordId}`, { headers: headers(), cache: 'no-store', signal: AbortSignal.timeout(3000) });
     if (!r.ok) return null;
     const u = await r.json();
-    return u.global_name || u.username || null;
+    if (!u.username) return null;
+    return {
+      discord_name: u.username,
+      display_name: u.global_name || u.username,
+      avatar: u.avatar ? `https://cdn.discordapp.com/avatars/${discordId}/${u.avatar}.png` : null,
+    };
   } catch {
     return null;
   }

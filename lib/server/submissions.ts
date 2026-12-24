@@ -2,8 +2,8 @@
 import { NextResponse } from 'next/server';
 import type { Session } from 'next-auth';
 import { db, TABLE, type SubmissionKind } from './db';
-import { getDisplayName } from './discord';
-import { noDisplayColumn } from './displayNames';
+import { getProfile } from './discord';
+import { noDisplayColumn } from './profiles';
 import { notify } from './notify';
 import { receivedMessage } from './messages';
 
@@ -110,16 +110,17 @@ export async function recordSubmission(input: {
 
   const client = db();
   if (!client) return null;
+  const profile = await getProfile(input.discordId); // the sign-in session can hold an old name or picture
   const row = {
     kind: input.kind,
     category: input.category,
     discord_id: input.discordId,
-    discord_name: input.discordName,
-    avatar: input.avatar ?? null,
+    discord_name: profile?.discord_name ?? input.discordName,
+    avatar: profile ? profile.avatar : input.avatar ?? null,
     answers: input.answers,
   };
   const insert = (values: object) => client.from(TABLE).insert(values).select('id').single();
-  let { data, error } = await insert({ ...row, display_name: await getDisplayName(input.discordId) });
+  let { data, error } = await insert({ ...row, display_name: profile?.display_name ?? null });
   if (noDisplayColumn(error)) ({ data, error } = await insert(row)); // 008 SQL not run yet
   if (error || !data) {
     console.error('[submissions] insert failed:', error?.message);

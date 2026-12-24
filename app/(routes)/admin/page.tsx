@@ -13,5 +13,5 @@ export default async function AdminPage() {
   const session = await getServerSession(authOptions);
   const access = await getAccess(session?.user?.id);
   if (!access.staff) redirect(access.chiefOf.length ? '/admin/jobs' : '/admin/store');
-  return <AdminDashboard labels={buildLabels()} configured={!!db()} />;
+  return <AdminDashboard isAdmin={access.admin} labels={buildLabels()} configured={!!db()} />;
 }
