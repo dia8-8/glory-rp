@@ -14,8 +14,9 @@ type Bi = { en: string; ar: string };
 type Product = {
   id: string; name: Bi; desc: Bi; image: string | null; category: string; badge: Bi;
   price: number; salePrice: number | null; salePercent: number; saleEnds: string | null; period: 'once' | 'month' | 'season';
+  soldOut: boolean; left: number | null;
 };
-type Bundle = { id: string; name: Bi; desc: Bi; image: string | null; items: { id: string; name: Bi }[]; price: number; finalPrice: number; discountPercent: number };
+type Bundle = { id: string; name: Bi; desc: Bi; image: string | null; items: { id: string; name: Bi }[]; price: number; finalPrice: number; discountPercent: number; soldOut: boolean; left: number | null };
 type Sale = { id: string; name: Bi; percent: number; endsAt: string | null; productIds: string[] };
 /** mode "orders": the cart sends an order · "tebex": Tebex checkout */
 export type StoreData = { mode: 'orders' | 'tebex'; currency: string; categories?: StoreCategoryDef[]; products: Product[]; bundles: Bundle[]; sales: Sale[] };
@@ -27,6 +28,10 @@ export const money = (n: number, cur: string) => `${SYMBOL[cur] ?? cur + ' '}${n
 /** "/ month" after the price (nothing for one-time products) */
 export const periodText = (p: string | null | undefined, isAr: boolean) =>
   p === 'month' ? (isAr ? ' / شهر' : ' / month') : p === 'season' ? (isAr ? ' / موسم' : ' / season') : '';
+
+/** "Only 3 left" / "20 left" (null when there is no limit or it's sold out) */
+export const leftText = (x: { soldOut: boolean; left: number | null }, isAr: boolean) =>
+  x.soldOut || x.left === null ? null : x.left <= 5 ? (isAr ? `متبقي ${x.left} فقط` : `Only ${x.left} left`) : isAr ? `متبقي ${x.left}` : `${x.left} left`;
 
 /** Fixed tabs before the categories made in the admin page */
 const FIXED_TABS = [
@@ -167,7 +172,8 @@ export default function StoreFront({ data, status, reason }: { data: StoreData; 
             {data.bundles.map((b) => (
               <article key={b.id} className="card card-hover group flex flex-col overflow-hidden sm:flex-row">
                 <div className="relative aspect-[5/3] shrink-0 overflow-hidden bg-ink sm:aspect-auto sm:w-56">
-                  {b.image ? <Image src={b.image} alt={tr(b.name)} fill sizes="300px" unoptimized={b.image.startsWith('http')} className="object-cover transition duration-500 group-hover:scale-110" /> : <div className="grid h-full place-items-center"><Package className="h-12 w-12 text-brand/50" /></div>}
+                  {b.image ? <Image src={b.image} alt={tr(b.name)} fill sizes="300px" unoptimized={b.image.startsWith('http')} className={clsx('object-cover transition duration-500 group-hover:scale-110', b.soldOut && 'opacity-50 grayscale')} /> : <div className="grid h-full place-items-center"><Package className="h-12 w-12 text-brand/50" /></div>}
+                  {b.soldOut && <SoldOutTag isAr={isAr} />}
                   {b.discountPercent > 0 && <span className="absolute start-3 top-3 rounded-md bg-brand px-2.5 py-1 text-xs font-extrabold text-ink">-{b.discountPercent}%</span>}
                 </div>
                 <div className="flex flex-1 flex-col p-5">
@@ -176,12 +182,13 @@ export default function StoreFront({ data, status, reason }: { data: StoreData; 
                   <ul className="mt-3 space-y-1 text-sm text-white/70">
                     {b.items.map((it) => <li key={it.id} className="flex items-center gap-2"><CheckCircle2 className="h-4 w-4 text-brand" /> {tr(it.name)}</li>)}
                   </ul>
+                  <StockLine item={b} isAr={isAr} />
                   <div className="mt-auto flex items-end justify-between gap-3 pt-5">
                     <div dir="ltr">
                       {b.discountPercent > 0 && <span className="me-2 text-sm text-white/40 line-through">{money(b.price, data.currency)}</span>}
                       <span className="text-2xl font-extrabold text-brand">{money(b.finalPrice, data.currency)}</span>
                     </div>
-                    <CartButton inCart={cart.has('bundle', b.id)} onClick={() => toggle('bundle', b.id)} isAr={isAr} />
+                    <CartButton soldOut={b.soldOut} inCart={cart.has('bundle', b.id)} onClick={() => toggle('bundle', b.id)} isAr={isAr} />
                   </div>
                 </div>
               </article>
@@ -214,12 +221,13 @@ export default function StoreFront({ data, status, reason }: { data: StoreData; 
                 {g.items.map((p) => (
                 <article key={p.id} className="card card-hover group flex flex-col overflow-hidden">
                   <div className="relative aspect-[5/3] overflow-hidden bg-ink">
-                    {p.image ? <Image src={p.image} alt={tr(p.name)} fill sizes="(min-width:1280px) 25vw, (min-width:640px) 50vw, 100vw" unoptimized={p.image.startsWith('http')} className="object-cover transition duration-500 group-hover:scale-110" /> : <div className="grid h-full place-items-center"><ShoppingCart className="h-10 w-10 text-brand/40" /></div>}
+                    {p.image ? <Image src={p.image} alt={tr(p.name)} fill sizes="(min-width:1280px) 25vw, (min-width:640px) 50vw, 100vw" unoptimized={p.image.startsWith('http')} className={clsx('object-cover transition duration-500 group-hover:scale-110', p.soldOut && 'opacity-50 grayscale')} /> : <div className="grid h-full place-items-center"><ShoppingCart className="h-10 w-10 text-brand/40" /></div>}
                     <div className="absolute inset-0 bg-gradient-to-t from-surface via-surface/10 to-transparent" />
                     <div className="absolute start-3 top-3 flex gap-2">
                       {p.salePrice !== null && <span className="rounded-md bg-brand px-2 py-1 text-xs font-extrabold text-ink">-{p.salePercent}%</span>}
                       {tr(p.badge) && <span className="rounded-md bg-ink/80 px-2 py-1 text-xs font-bold backdrop-blur">{tr(p.badge)}</span>}
                     </div>
+                    {p.soldOut && <SoldOutTag isAr={isAr} />}
                   </div>
                   <div className="flex flex-1 flex-col p-5 pt-2">
                     <h3 className="text-lg font-bold transition group-hover:text-brand">{tr(p.name)}</h3>
@@ -227,6 +235,7 @@ export default function StoreFront({ data, status, reason }: { data: StoreData; 
                     {p.saleEnds && (
                       <p className="mt-2 flex items-center gap-1 text-xs text-brand/90"><Timer className="h-3.5 w-3.5" /> {isAr ? 'العرض ينتهي خلال' : 'Sale ends in'} <Countdown to={p.saleEnds} isAr={isAr} /></p>
                     )}
+                    <StockLine item={p} isAr={isAr} />
                     <div className="mt-auto flex items-end justify-between gap-3 pt-4">
                       <div dir="ltr">
                         {p.salePrice !== null && <span className="me-2 text-sm text-white/40 line-through">{money(p.price, data.currency)}</span>}
@@ -236,7 +245,7 @@ export default function StoreFront({ data, status, reason }: { data: StoreData; 
                       {coveredByBundle.has(p.id) ? (
                         <span className="btn btn-ghost shrink-0 cursor-default text-xs text-white/50"><Package className="h-4 w-4" /> {isAr ? 'ضمن باقة' : 'In a bundle'}</span>
                       ) : (
-                        <CartButton inCart={cart.has('product', p.id)} onClick={() => toggle('product', p.id)} isAr={isAr} />
+                        <CartButton soldOut={p.soldOut} inCart={cart.has('product', p.id)} onClick={() => toggle('product', p.id)} isAr={isAr} />
                       )}
                     </div>
                   </div>
@@ -284,7 +293,22 @@ export default function StoreFront({ data, status, reason }: { data: StoreData; 
   );
 }
 
-function CartButton({ inCart, onClick, isAr }: { inCart: boolean; onClick: () => void; isAr: boolean }) {
+function SoldOutTag({ isAr }: { isAr: boolean }) {
+  return (
+    <div className="absolute inset-0 grid place-items-center">
+      <span className="rounded-lg border border-red-400/50 bg-ink/85 px-4 py-1.5 text-sm font-extrabold uppercase tracking-wide text-red-300">{isAr ? 'نفدت الكمية' : 'Sold out'}</span>
+    </div>
+  );
+}
+
+function StockLine({ item, isAr }: { item: { soldOut: boolean; left: number | null }; isAr: boolean }) {
+  const text = leftText(item, isAr);
+  return text ? <p className={clsx('mt-2 text-xs font-semibold', item.left! <= 5 ? 'text-amber-300' : 'text-white/55')}>{text}</p> : null;
+}
+
+function CartButton({ inCart, soldOut, onClick, isAr }: { inCart: boolean; soldOut: boolean; onClick: () => void; isAr: boolean }) {
+  if (soldOut && !inCart)
+    return <button disabled className="btn btn-ghost shrink-0 cursor-not-allowed text-white/50">{isAr ? 'نفدت الكمية' : 'Sold out'}</button>;
   return inCart ? (
     <button onClick={onClick} className="btn btn-outline shrink-0" title={isAr ? 'إزالة من السلة' : 'Remove from cart'}>
       <Check className="h-4 w-4" /> {isAr ? 'في السلة' : 'In cart'}

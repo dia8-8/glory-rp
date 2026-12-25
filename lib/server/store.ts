@@ -16,6 +16,7 @@ export type ProductRow = {
   id: string; tebex_package_id: string; name_en: string; name_ar: string; desc_en: string; desc_ar: string;
   image: string | null; image_path: string | null; category: StoreCategory; badge_en: string; badge_ar: string;
   price?: number | null; period?: Period;
+  stock?: number | null; sold_out?: boolean; // 009_store_stock.sql
   visible: boolean; position: number; created_at: string;
 };
 export type BundleRow = {
@@ -33,14 +34,18 @@ export type StoreRows = { products: ProductRow[]; bundles: BundleRow[]; sales: S
 export type PublicProduct = {
   id: string; name: Bi; desc: Bi; image: string | null; category: StoreCategory; badge: Bi; period: Period;
   price: number; salePrice: number | null; salePercent: number; saleEnds: string | null;
+  soldOut: boolean; left: number | null; // left: null = no limit
 };
 export type PublicBundle = {
   id: string; name: Bi; desc: Bi; image: string | null; items: { id: string; name: Bi }[];
-  price: number; finalPrice: number; discountPercent: number;
+  price: number; finalPrice: number; discountPercent: number; soldOut: boolean; left: number | null;
 };
 export type PublicSale = { id: string; name: Bi; percent: number; endsAt: string | null; productIds: string[] };
 export type LiveStorefront = { mode: StoreMode; currency: string; categories: StoreCategoryDef[]; products: PublicProduct[]; bundles: PublicBundle[]; sales: PublicSale[] };
 export type Storefront = { mode: 'legacy' } /* nothing to sell yet → old static shop */ | LiveStorefront;
+
+/** Sold out = switched on by an admin, or none left. */
+export const isSoldOut = (r: Pick<ProductRow, 'stock' | 'sold_out'>) => !!r.sold_out || (typeof r.stock === 'number' && r.stock <= 0);
 
 export const round = (n: number) => Math.round(n * 100) / 100;
 
@@ -101,6 +106,8 @@ export function buildStorefront(rows: StoreRows, mode: StoreMode, currency: stri
       salePercent: sale?.discount_percent ?? 0,
       salePrice: sale ? round(price * (1 - sale.discount_percent / 100)) : null,
       saleEnds: sale?.ends_at ?? null,
+      soldOut: isSoldOut(r),
+      left: r.stock ?? null,
     }];
   });
 
@@ -110,6 +117,7 @@ export function buildStorefront(rows: StoreRows, mode: StoreMode, currency: stri
     .map((b) => {
       const items = b.product_ids.map((id) => byId.get(id)!);
       const price = round(items.reduce((sum, p) => sum + p.price, 0));
+      const limits = items.flatMap((p) => (p.left === null ? [] : [p.left]));
       const percent = mode === 'tebex' && !b.coupon_code ? 0 : b.discount_percent;
       return {
         id: b.id,
@@ -120,6 +128,8 @@ export function buildStorefront(rows: StoreRows, mode: StoreMode, currency: stri
         price,
         discountPercent: percent,
         finalPrice: round(price * (1 - percent / 100)),
+        soldOut: items.some((p) => p.soldOut),
+        left: limits.length ? Math.min(...limits) : null,
       };
     });
 
@@ -162,6 +172,10 @@ export async function getHomeSales() {
   const homeIds = new Set(rows.sales.filter((s) => s.show_on_home).map((s) => s.id));
   const sales = sf.sales.filter((s) => homeIds.has(s.id));
   if (!sales.length) return null;
-  const ids = new Set(sales.flatMap((s) => s.productIds));
-  return { currency: sf.currency, sales, products: sf.products.filter((p) => ids.has(p.id) && p.salePrice !== null) };
+  // don't advertise what can't be bought
+  const available = new Map(sf.products.filter((p) => p.salePrice !== null && !p.soldOut).map((p) => [p.id, p]));
+  const open = sales.filter((s) => s.productIds.some((id) => available.has(id)));
+  if (!open.length) return null;
+  const ids = new Set(open.flatMap((s) => s.productIds));
+  return { currency: sf.currency, sales: open, products: Array.from(available.values()).filter((p) => ids.has(p.id)) };
 }

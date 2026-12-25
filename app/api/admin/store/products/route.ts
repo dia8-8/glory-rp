@@ -9,7 +9,17 @@ export const dynamic = 'force-dynamic';
 function clean(d: Record<string, any>, mode: StoreMode, categories: string[]) {
   const hasPrice = d.price !== null && d.price !== undefined && String(d.price).trim() !== '';
   const price = hasPrice ? Math.round(Number(d.price) * 100) / 100 : null;
+  // Stock is only touched when it's sent: orders count it down while the editor is open
+  const stock: { stock?: number | null; sold_out?: boolean } = {};
+  if ('stock' in d) {
+    const empty = d.stock === null || String(d.stock).trim() === '';
+    const n = empty ? null : Number(d.stock);
+    if (n !== null && (!Number.isInteger(n) || n < 0 || n > 1_000_000)) return { error: 'The remaining number must be 0 or more (or empty for no limit).' };
+    stock.stock = n;
+  }
+  if (typeof d.sold_out === 'boolean') stock.sold_out = d.sold_out;
   const row = {
+    ...stock,
     price,
     period: PERIODS.includes(d.period) ? d.period : 'once',
     tebex_package_id: String(d.tebex_package_id ?? '').replace(/\D/g, ''),

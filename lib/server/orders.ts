@@ -28,11 +28,18 @@ export type OrderRow = {
 export { OrderError } from './orderError';
 import { OrderError } from './orderError';
 
+const soldOut = (n: { en: string; ar: string }) =>
+  new OrderError(`“${n.en}” is sold out. Remove it from your cart to continue. / نفدت كمية «${n.ar}»، أزله من السلة للمتابعة.`, 409);
+
+/** The product id in the database's "sold_out:<id>" error (009_store_stock.sql), or null for any other error. */
+export const soldOutId = (message?: string) => /sold_out:([0-9a-f-]{36})/.exec(message ?? '')?.[1] ?? null;
+
 /** Prices a cart from the store's data. Prices sent by the browser are never used. */
 export function priceCart(items: CartItem[], sf: LiveStorefront) {
   if (!items.length) throw new OrderError('Your cart is empty. / السلة فارغة.');
   if (items.length > MAX_ITEMS) throw new OrderError(`Maximum ${MAX_ITEMS} items per order. / الحد الأقصى ${MAX_ITEMS} منتجًا.`);
 
+  const productIds: string[] = []; // one per unit needed, also from bundles
   const gone = new OrderError('Something in your cart is no longer available. Refresh the page. / أحد المنتجات لم يعد متاحًا، حدّث الصفحة.', 409);
   const lines: OrderLine[] = [];
   const inBundles = new Set<string>();
@@ -40,7 +47,8 @@ export function priceCart(items: CartItem[], sf: LiveStorefront) {
     const b = sf.bundles.find((x) => x.id === i.id);
     if (!b) throw gone;
     if (lines.some((l) => l.id === b.id)) continue;
-    b.items.forEach((x) => inBundles.add(x.id));
+    if (b.soldOut) throw soldOut(b.name);
+    b.items.forEach((x) => { inBundles.add(x.id); productIds.push(x.id); });
     lines.push({ kind: 'bundle', id: b.id, name_en: b.name.en, name_ar: b.name.ar, period: null, price: b.price, final: b.finalPrice, includes: b.items.map((x) => x.name.en) });
   }
   for (const i of items.filter((x) => x.kind === 'product')) {
@@ -48,10 +56,15 @@ export function priceCart(items: CartItem[], sf: LiveStorefront) {
     if (!p) throw gone;
     // already part of a bundle in this order, or listed twice → don't charge twice
     if (inBundles.has(p.id) || lines.some((l) => l.id === p.id)) continue;
+    if (p.soldOut) throw soldOut(p.name);
+    productIds.push(p.id);
     lines.push({ kind: 'product', id: p.id, name_en: p.name.en, name_ar: p.name.ar, period: p.period, price: p.price, final: p.salePrice ?? p.price, includes: [] });
   }
+  // two bundles can share a product: make sure there are enough for both
+  for (const p of sf.products) if (p.left !== null && productIds.filter((id) => id === p.id).length > p.left) throw soldOut(p.name);
   return {
     lines,
+    productIds,
     subtotal: round(lines.reduce((s, l) => s + l.price, 0)),
     total: round(lines.reduce((s, l) => s + l.final, 0)),
   };
@@ -264,21 +277,23 @@ export async function createOrder(opts: {
   if ((open.count ?? 0) >= MAX_OPEN_ORDERS)
     throw new OrderError('You already have several orders waiting. Please wait for staff to handle them. / لديك عدة طلبات قيد الانتظار، يرجى انتظار الإدارة.', 429);
 
-  const { data, error } = await client
-    .from('store_orders')
-    .insert({
-      discord_id: opts.discordId,
-      discord_name: opts.discordName,
-      avatar: opts.avatar,
-      items: lines,
-      subtotal,
-      total,
-      currency: opts.storefront.currency,
-      note: opts.note.trim().slice(0, MAX_NOTE),
-      ...(coupon ? { coupon_code: coupon.code, discount: coupon.discount } : {}),
-    })
-    .select('*')
-    .single();
+  const row = {
+    discord_id: opts.discordId,
+    discord_name: opts.discordName,
+    avatar: opts.avatar,
+    items: lines,
+    subtotal,
+    total,
+    currency: opts.storefront.currency,
+    note: opts.note.trim().slice(0, MAX_NOTE),
+    ...(coupon ? { coupon_code: coupon.code, discount: coupon.discount } : {}),
+  };
+  const insert = (values: object) => client.from('store_orders').insert(values).select('*').single();
+  // the database counts the stock down in the same step, and refuses if someone else just took the last one
+  let { data, error } = await insert({ ...row, product_ids: priced.productIds });
+  if (error?.code === 'PGRST204' && error.message.includes('product_ids')) ({ data, error } = await insert(row)); // 009 SQL not run yet
+  const gone = soldOutId(error?.message);
+  if (gone) throw soldOut(opts.storefront.products.find((p) => p.id === gone)?.name ?? { en: 'An item', ar: 'أحد المنتجات' });
   if (error) {
     console.error('[orders] insert failed:', error.message);
     throw new OrderError('Your order could not be saved. Please try again later. / تعذر حفظ طلبك، حاول لاحقًا.', 500);

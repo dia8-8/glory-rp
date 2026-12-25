@@ -18,6 +18,7 @@ type Product = {
   id: string; tebex_package_id: string; name_en: string; name_ar: string; desc_en: string; desc_ar: string;
   image: string | null; category: string; badge_en: string; badge_ar: string; visible: boolean; position: number;
   price: number | null; period: 'once' | 'month' | 'season';
+  stock: number | null; sold_out: boolean;
 };
 type Bundle = {
   id: string; name_en: string; name_ar: string; desc_en: string; desc_ar: string; image: string | null;
@@ -254,8 +255,9 @@ const RowActions = ({ onEdit, onDelete, isAr, extra }: { onEdit: () => void; onD
 );
 
 /* ───────── Products ───────── */
-type ProductForm = Omit<Product, 'id' | 'position' | 'image' | 'price'> & { id?: string; image: string | null; price: string; removeImage?: boolean };
-const blankProduct = (): ProductForm => ({ tebex_package_id: '', name_en: '', name_ar: '', desc_en: '', desc_ar: '', image: null, category: 'business', badge_en: '', badge_ar: '', visible: true, price: '', period: 'once' });
+/** stock is left out of the request unless it was edited, so orders sent meanwhile aren't undone */
+type ProductForm = Omit<Product, 'id' | 'position' | 'image' | 'price' | 'stock'> & { id?: string; image: string | null; price: string; stock: string; stockEdited?: boolean; removeImage?: boolean };
+const blankProduct = (): ProductForm => ({ tebex_package_id: '', name_en: '', name_ar: '', desc_en: '', desc_ar: '', image: null, category: 'business', badge_en: '', badge_ar: '', visible: true, price: '', period: 'once', stock: '', sold_out: false });
 
 function Products({ snap, isAr, pkgById, currency, orders, priceOf, apply }: Ctx) {
   const [form, setForm] = useState<ProductForm | null>(null);
@@ -272,7 +274,8 @@ function Products({ snap, isAr, pkgById, currency, orders, priceOf, apply }: Ctx
     setBusy(true);
     let last: Awaited<ReturnType<typeof send>> | null = null;
     for (const { p, want } of mismatched) {
-      last = await send('/api/admin/store/products', 'PATCH', { ...p, category: want });
+      const { stock: _stock, sold_out: _soldOut, ...rest } = p;
+      last = await send('/api/admin/store/products', 'PATCH', { ...rest, category: want });
       if (!last.ok) break;
     }
     setBusy(false);
@@ -282,9 +285,17 @@ function Products({ snap, isAr, pkgById, currency, orders, priceOf, apply }: Ctx
   async function save() {
     if (!form) return;
     setBusy(true);
-    const r = await send('/api/admin/store/products', form.id ? 'PATCH' : 'POST', form, file);
+    const { stock, stockEdited, ...rest } = form;
+    const r = await send('/api/admin/store/products', form.id ? 'PATCH' : 'POST', stockEdited || !form.id ? { ...rest, stock } : rest, file);
     setBusy(false);
     if (apply(r, isAr ? 'تم الحفظ — ظاهر في المتجر.' : 'Saved — it’s live in the store.')) { setForm(null); setFile(null); }
+  }
+  async function toggleSoldOut(p: Product) {
+    setBusy(true);
+    const { stock: _stock, ...rest } = p;
+    const r = await send('/api/admin/store/products', 'PATCH', { ...rest, sold_out: !p.sold_out });
+    setBusy(false);
+    apply(r, p.sold_out ? (isAr ? 'المنتج متاح مجددًا.' : 'Back in stock.') : isAr ? 'تم وضع علامة نفدت الكمية.' : 'Marked as sold out.');
   }
   async function remove(p: Product) {
     if (!confirm(isAr ? 'حذف هذا المنتج من المتجر؟' : 'Delete this product from the store?')) return;
@@ -376,6 +387,23 @@ function Products({ snap, isAr, pkgById, currency, orders, priceOf, apply }: Ctx
               </label>
               <BiInput label={isAr ? 'شارة (اختياري)' : 'Badge (optional)'} en={form.badge_en} ar={form.badge_ar} onEn={(v) => set({ badge_en: v })} onAr={(v) => set({ badge_ar: v })} max={30} placeholderEn="Popular / New" placeholderAr="الأكثر طلبًا / جديد" />
             </div>
+            <div className="grid items-start gap-4 sm:grid-cols-[200px_1fr]">
+              <label>
+                <span className="text-xs font-semibold uppercase tracking-wide text-white/50">{isAr ? 'العدد المتبقي' : 'Remaining'}</span>
+                <input type="number" dir="ltr" min={0} step={1} inputMode="numeric" className="field mt-1" value={form.stock} onChange={(e) => set({ stock: e.target.value, stockEdited: true })} placeholder={isAr ? 'بلا حد' : 'No limit'} />
+              </label>
+              <div className="sm:pt-6">
+                <label className="flex items-center gap-2 text-sm text-white/75">
+                  <input type="checkbox" className="h-4 w-4 accent-brand" checked={form.sold_out} onChange={(e) => set({ sold_out: e.target.checked })} />
+                  {isAr ? 'نفدت الكمية' : 'Sold out'}
+                </label>
+                <p className="mt-1 text-xs text-white/45">
+                  {orders
+                    ? isAr ? 'ينقص العدد تلقائيًا مع كل طلب، ويعود إذا أُلغي الطلب. عند 0 تظهر "نفدت الكمية". اتركه فارغًا إذا لا يوجد حد.' : 'Goes down by itself with every order, and back up if the order is cancelled. At 0 it shows as sold out. Leave empty for no limit.'
+                    : isAr ? 'مع Tebex لا ينقص العدد تلقائيًا، حدّثه بنفسك.' : 'With Tebex checkout this doesn’t go down by itself: update it by hand.'}
+                </p>
+              </div>
+            </div>
             <label className="flex items-center gap-2 text-sm text-white/75">
               <input type="checkbox" className="h-4 w-4 accent-brand" checked={form.visible} onChange={(e) => set({ visible: e.target.checked })} />
               {isAr ? 'ظاهر في المتجر' : 'Visible in the store'}
@@ -409,6 +437,12 @@ function Products({ snap, isAr, pkgById, currency, orders, priceOf, apply }: Ctx
                 </div>
                 <div className="min-w-0 flex-1">
                   <p className="truncate font-semibold">{isAr ? p.name_ar : p.name_en} {!p.visible && <EyeOff className="inline h-4 w-4 text-white/40" />}</p>
+                  {(p.sold_out || p.stock !== null) && (
+                    <p className={clsx('text-xs font-semibold', p.sold_out || p.stock === 0 ? 'text-red-300' : p.stock! <= 5 ? 'text-amber-300' : 'text-white/60')}>
+                      {p.sold_out || p.stock === 0 ? (isAr ? 'نفدت الكمية' : 'Sold out') : null}
+                      {p.stock ? `${p.sold_out ? ' · ' : ''}${isAr ? `متبقي ${p.stock}` : `${p.stock} left`}` : null}
+                    </p>
+                  )}
                   <p className="text-xs text-white/45">
                     {priceOf(p) !== null ? (
                       <span>
@@ -426,9 +460,14 @@ function Products({ snap, isAr, pkgById, currency, orders, priceOf, apply }: Ctx
                 </div>
                 <RowActions
                   isAr={isAr}
-                  onEdit={() => { const cur = priceOf(p); setForm({ ...p, price: p.price !== null ? String(p.price) : orders && cur !== null ? String(cur) : '', removeImage: false }); setFile(null); window.scrollTo({ top: 0, behavior: 'smooth' }); }}
+                  onEdit={() => { const cur = priceOf(p); setForm({ ...p, stock: p.stock === null ? '' : String(p.stock), stockEdited: false, price: p.price !== null ? String(p.price) : orders && cur !== null ? String(cur) : '', removeImage: false }); setFile(null); window.scrollTo({ top: 0, behavior: 'smooth' }); }}
                   onDelete={() => remove(p)}
                   extra={<>
+                    {(p.sold_out || p.stock !== 0) && (
+                      <button onClick={() => toggleSoldOut(p)} disabled={busy} className="btn btn-ghost h-9 px-3 text-xs">
+                        {p.sold_out ? (isAr ? 'إتاحة' : 'Make available') : isAr ? 'إيقاف البيع' : 'Mark sold out'}
+                      </button>
+                    )}
                     <button onClick={() => move(i, -1)} disabled={i === 0} className="btn btn-ghost h-9 w-9 p-0"><ArrowUp className="h-4 w-4" /></button>
                     <button onClick={() => move(i, 1)} disabled={i === snap.products.length - 1} className="btn btn-ghost h-9 w-9 p-0"><ArrowDown className="h-4 w-4" /></button>
                   </>}

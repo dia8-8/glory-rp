@@ -3,7 +3,7 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { db } from './db';
 import { SITE } from '@/lib/site';
-import { saleByProduct, type BundleRow, type ProductRow, type SaleRow } from './store';
+import { isSoldOut, saleByProduct, type BundleRow, type ProductRow, type SaleRow } from './store';
 import { addPackageToBasket, applyCoupon, createBasket, getBasket, getBasketAuthLinks, TebexError } from './tebex';
 
 export type CheckoutItems = { basket: string; packages: string[]; coupons: string[]; exp: number };
@@ -51,6 +51,7 @@ export async function resolvePurchase(kind: 'product' | 'bundle', id: string) {
   if (kind === 'product') {
     const { data: p } = await client.from('store_products').select('*').eq('id', id).eq('visible', true).maybeSingle();
     if (!p) throw new TebexError('This product is not available.', 404);
+    if (isSoldOut(p as ProductRow)) throw new TebexError(`${(p as ProductRow).name_en} is sold out.`, 409);
     const { data: sales } = await client.from('store_sales').select('*').contains('product_ids', [id]);
     const sale = saleByProduct((sales ?? []) as SaleRow[]).get(id);
     return {
@@ -63,9 +64,10 @@ export async function resolvePurchase(kind: 'product' | 'bundle', id: string) {
   const { data: b } = await client.from('store_bundles').select('*').eq('id', id).eq('visible', true).maybeSingle();
   if (!b) throw new TebexError('This bundle is not available.', 404);
   const bundle = b as BundleRow;
-  const { data: prods } = await client.from('store_products').select('id, tebex_package_id, visible').in('id', bundle.product_ids);
+  const { data: prods } = await client.from('store_products').select('*').in('id', bundle.product_ids);
   if (!prods || prods.length !== bundle.product_ids.length || prods.some((x: any) => !x.visible))
     throw new TebexError('Part of this bundle is not available right now.', 409);
+  if (prods.some((x: any) => isSoldOut(x))) throw new TebexError('Part of this bundle is sold out.', 409);
   return {
     packages: prods.map((x: any) => String(x.tebex_package_id)),
     // bundles use their own discount; sales don't stack on top

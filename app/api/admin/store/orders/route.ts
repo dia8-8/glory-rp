@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { requireVipAdmin, dbError } from '@/lib/server/guard';
-import { ORDER_STATUSES, channelUrl, orderMessage, postOrder, updateOrderChannel, type OrderRow, type OrderStatus } from '@/lib/server/orders';
+import { ORDER_STATUSES, channelUrl, orderMessage, postOrder, soldOutId, updateOrderChannel, type OrderRow, type OrderStatus } from '@/lib/server/orders';
 import { notify } from '@/lib/server/notify';
 import { sendDM } from '@/lib/server/discord';
 import { dmText } from '@/lib/server/messages';
@@ -62,6 +62,14 @@ export async function PATCH(req: Request) {
     .eq('id', order.id)
     .select('*')
     .single();
+  const gone = soldOutId(error?.message);
+  if (gone) {
+    const { data: p } = await g.client.from('store_products').select('name_en, name_ar').eq('id', gone).maybeSingle();
+    return NextResponse.json(
+      { error: `Can’t reopen: no “${p?.name_en ?? 'item'}” left. Raise its remaining number first. / لا يمكن إعادة الفتح: نفدت كمية «${p?.name_ar ?? 'المنتج'}»، زد العدد المتبقي أولًا.` },
+      { status: 409 }
+    );
+  }
   if (error) return dbError(error.message);
 
   if (status !== order.status || note) await updateOrderChannel(order, status, note, g.who);

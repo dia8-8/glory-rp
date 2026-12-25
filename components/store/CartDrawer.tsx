@@ -1,6 +1,7 @@
 'use client';
 import { useEffect, useMemo, useState } from 'react';
 import Image from 'next/image';
+import { useRouter } from 'next/navigation';
 import { AnimatePresence, motion } from 'framer-motion';
 import { signIn, useSession } from 'next-auth/react';
 import { X, Trash2, ShoppingCart, Package, Loader2, ShieldCheck, Lock, Send, CheckCircle2, TicketPercent } from 'lucide-react';
@@ -12,7 +13,7 @@ import type { useCart } from './useCart';
 import BodyPortal from '@/components/BodyPortal';
 
 type Bi = { en: string; ar: string };
-type Line = { kind: 'product' | 'bundle'; id: string; name: Bi; image: string | null; price: number; final: number; note?: Bi; period?: string };
+type Line = { kind: 'product' | 'bundle'; id: string; name: Bi; image: string | null; price: number; final: number; soldOut: boolean; note?: Bi; period?: string };
 
 /** Side panel with the cart contents, totals and the "Send order" (or Tebex checkout) button. */
 export default function CartDrawer({
@@ -28,6 +29,7 @@ export default function CartDrawer({
   const isAr = lang === 'ar';
   const tr = (b: Bi) => (isAr ? b.ar || b.en : b.en || b.ar);
   const orders = data.mode === 'orders';
+  const router = useRouter();
   const { status: auth } = useSession();
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState('');
@@ -54,10 +56,10 @@ export default function CartDrawer({
       cart.items.flatMap<Line>((i) => {
         if (i.kind === 'product') {
           const p = data.products.find((x) => x.id === i.id);
-          return p ? [{ kind: 'product', id: p.id, name: p.name, image: p.image, period: p.period, price: p.price, final: p.salePrice ?? p.price, note: p.salePrice !== null ? { en: `${p.salePercent}% off`, ar: `خصم ${p.salePercent}%` } : undefined }] : [];
+          return p ? [{ kind: 'product', id: p.id, soldOut: p.soldOut, name: p.name, image: p.image, period: p.period, price: p.price, final: p.salePrice ?? p.price, note: p.salePrice !== null ? { en: `${p.salePercent}% off`, ar: `خصم ${p.salePercent}%` } : undefined }] : [];
         }
         const b = data.bundles.find((x) => x.id === i.id);
-        return b ? [{ kind: 'bundle', id: b.id, name: b.name, image: b.image, price: b.price, final: b.finalPrice, note: { en: `Bundle · ${b.items.length} items`, ar: `باقة · ${b.items.length} منتجات` } }] : [];
+        return b ? [{ kind: 'bundle', id: b.id, soldOut: b.soldOut, name: b.name, image: b.image, price: b.price, final: b.finalPrice, note: { en: `Bundle · ${b.items.length} items`, ar: `باقة · ${b.items.length} منتجات` } }] : [];
       }),
     [cart.items, data]
   );
@@ -81,6 +83,7 @@ export default function CartDrawer({
     };
   }, [open, onClose]);
 
+  const hasSoldOut = lines.some((l) => l.soldOut);
   const itemsTotal = lines.reduce((s, l) => s + l.final, 0);
   const total = Math.max(0, itemsTotal - (coupon?.discount ?? 0));
   const saved = lines.reduce((s, l) => s + (l.price - l.final), 0);
@@ -131,6 +134,7 @@ export default function CartDrawer({
       setCouponOpen(true);
       return setCouponError(j.error);
     }
+    if (r?.ok || r?.status === 409) router.refresh(); // show what's left now
     if (!r?.ok) return setOrderError(j.error || (isAr ? 'حدث خطأ، حاول مرة أخرى.' : 'Something went wrong, please try again.'));
     setSent(j);
     setNote('');
@@ -210,6 +214,7 @@ export default function CartDrawer({
                     </div>
                     <div className="min-w-0 flex-1">
                       <p className="truncate font-semibold">{tr(l.name)}</p>
+                      {l.soldOut && <p className="text-xs font-bold text-red-300">{isAr ? 'نفدت الكمية' : 'Sold out'}</p>}
                       {l.note && <p className="text-xs text-brand/80">{tr(l.note)}</p>}
                       <p className="mt-0.5 text-sm" dir="ltr">
                         {l.final < l.price && <span className="me-1.5 text-white/40 line-through">{money(l.price, data.currency)}</span>}
@@ -285,13 +290,14 @@ export default function CartDrawer({
                         placeholder={isAr ? 'مثال: نوع السيارة، نص اللوحة، اسم شخصيتك' : 'e.g. car model, plate text, your character name'}
                       />
                     </label>
+                    {hasSoldOut && !orderError && <p role="alert" className="text-sm text-red-300">{isAr ? 'أزل المنتجات التي نفدت كميتها للمتابعة.' : 'Remove the sold out items to continue.'}</p>}
                     {orderError && <p role="alert" className="rounded-xl border border-red-400/30 bg-red-400/10 px-3 py-2 text-sm text-red-300">{orderError}</p>}
                     {auth === 'unauthenticated' ? (
                       <button onClick={() => signIn('discord', { callbackUrl: '/vipshop' })} className="btn btn-primary h-12 w-full text-base">
                         <SiDiscord className="h-5 w-5" /> {isAr ? 'سجّل الدخول بالديسكورد لإرسال الطلب' : 'Sign in with Discord to order'}
                       </button>
                     ) : (
-                      <button onClick={sendOrder} disabled={busy || auth === 'loading'} className="btn btn-primary h-12 w-full text-base">
+                      <button onClick={sendOrder} disabled={busy || hasSoldOut || auth === 'loading'} className="btn btn-primary h-12 w-full text-base">
                         {busy ? <Loader2 className="h-5 w-5 animate-spin" /> : <Send className="h-4 w-4 rtl:-scale-x-100" />} {isAr ? 'إرسال الطلب' : 'Send order'}
                       </button>
                     )}
@@ -312,7 +318,7 @@ export default function CartDrawer({
                     </li>
                   ))}
                 </ol>
-                <button onClick={checkout} disabled={busy} className="btn btn-primary h-12 w-full text-base">
+                <button onClick={checkout} disabled={busy || hasSoldOut} className="btn btn-primary h-12 w-full text-base">
                   {busy ? <Loader2 className="h-5 w-5 animate-spin" /> : <Lock className="h-4 w-4" />}
                   {isAr ? 'تسجيل الدخول بـ FiveM والدفع' : 'Log in with FiveM & pay'}
                 </button>

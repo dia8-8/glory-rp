@@ -79,6 +79,12 @@ export async function adminSnapshot() {
     const missing = /does not exist|Could not find|schema cache/i.test(message);
     return NextResponse.json({ error: missing ? 'setup-needed' : message, file: 'supabase/007_store_coupons.sql' }, { status: missing ? 503 : 500 });
   }
+  // 009 adds stock
+  const stockCol = await client.from('store_products').select('stock, sold_out').limit(1);
+  if (stockCol.error) {
+    const missing = /does not exist|Could not find|schema cache/i.test(stockCol.error.message);
+    return NextResponse.json({ error: missing ? 'setup-needed' : stockCol.error.message, file: 'supabase/009_store_stock.sql' }, { status: missing ? 503 : 500 });
+  }
   const used: Record<string, number> = {};
   for (const u of couponUses.data as { coupon_code: string }[]) used[u.coupon_code] = (used[u.coupon_code] ?? 0) + 1;
 
